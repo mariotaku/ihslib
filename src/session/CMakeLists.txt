@@ -6,5 +6,6 @@ target_sources(ihslib PRIVATE
         frame_crypto.c
         frame_stats.c
         callbacks.c
+        activity.c
         retransmission.c)
 add_subdirectory(channels)
