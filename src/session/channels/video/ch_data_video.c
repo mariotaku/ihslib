@@ -52,7 +52,6 @@ typedef struct IHS_SessionChannelVideo {
         uint16_t frameCounter;
         uint64_t waitingKeyFrame;
         uint64_t lastStatsTime;
-        bool frameStarted;
         bool frameFinished;
     } states;
     struct {
@@ -280,7 +279,10 @@ static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrame
         IHS_BufferClear(&videoCh->frame.buffer, false);
         videoCh->frame.flags = 0;
         videoCh->states.frameFinished = false;
-        videoCh->states.frameStarted = false;
+        // Defensive: the happy path resets this inside AssembleFrame when the last fragment carries
+        // SubFrameAdvance|FrameFinish. A frame that finishes without that combo would otherwise leave
+        // a stale counter and stall the next frame until a keyframe arrives.
+        videoCh->frame.expectedSubFrameStart = 0;
         videoCh->states.frameCounter++;
         if (result == IHS_StreamVideoSubmitReportLost) {
             // After the buffer cleanup, so the reset sees the same state a fresh frame would.
@@ -392,7 +394,6 @@ static void ApplyDecoderReset(IHS_SessionChannel *channel) {
     IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Video", "Decoder reset, request keyframe");
     DiscardPending(videoCh);
     videoCh->states.frameFinished = false;
-    videoCh->states.frameStarted = false;
     videoCh->states.waitingKeyFrame = IHS_TimerNow();
     // Second request of the pair. HandlePendingResets sends one once the reset completes, on top of
     // the one FinalDecode @ 0x203844 already sent from the decoder thread; this is the one that
