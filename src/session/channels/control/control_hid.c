@@ -609,10 +609,8 @@ static void InfoFromHID(CHIDDeviceInfo *info, const IHS_HIDDeviceInfo *hid) {
     PROTOBUF_C_P_SET_VALUE(info, is_generic_gamepad, true);
     PROTOBUF_C_P_SET_VALUE(info, ostype, IHS_SteamOSTypeLinux);
 
-    // Expect 0x8043ff
-    IHS_HIDDeviceCaps capsBits = IHS_HID_CAP_ABXY | IHS_HID_CAP_DPAD | IHS_HID_CAP_LSTICK | IHS_HID_CAP_RSTICK |
-                                 IHS_HID_CAP_STICKBTNS | IHS_HID_CAP_SHOULDERS | IHS_HID_CAP_TRIGGERS |
-                                 IHS_HID_CAP_BACK | IHS_HID_CAP_START | IHS_HID_CAP_GUIDE | IHS_HID_CAP_MISC_1 |
-                                 IHS_HID_CAP_XINPUT_OR_HIDAPI | IHS_HID_CAP_UNK_3 | IHS_HID_CAP_UNK_4;
-    PROTOBUF_C_P_SET_VALUE(info, caps_bits, capsBits);
+    // UpdateHIDDeviceInfo @ 0x21d58c takes whatever the enumerator reported and ORs in a fixed set
+    // (0x3f0 @ 0x21da94) — it never masks anything off. Reporting the device's own bits is the
+    // provider's job, so one that knows less than the SDL provider can say so.
+    PROTOBUF_C_P_SET_VALUE(info, caps_bits, hid->caps | IHS_HID_CAPS_ALWAYS);
 }
