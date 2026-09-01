@@ -90,6 +90,13 @@ void IHS_FrameStatsAggregatorSetFullReporting(IHS_FrameStatsAggregator *agg, boo
     IHS_MutexUnlock(agg->lock);
 }
 
+bool IHS_FrameStatsAggregatorIsAppReporting(IHS_FrameStatsAggregator *agg) {
+    IHS_MutexLock(agg->lock);
+    bool appReporting = agg->appReporting;
+    IHS_MutexUnlock(agg->lock);
+    return appReporting;
+}
+
 static IHS_FrameStatsSlot *acquire_slot(IHS_FrameStatsAggregator *agg, uint16_t frameId) {
     IHS_FrameStatsSlot *slot = &agg->ring[frameId & (IHS_FRAME_STATS_RING_SIZE - 1)];
     if (!slot->inUse || slot->frameId != frameId) {
@@ -129,6 +136,7 @@ void IHS_FrameStatsRecordComplete(IHS_FrameStatsAggregator *agg, uint16_t frameI
     IHS_FrameStatsSlot *slot = acquire_slot(agg, frameId);
     slot->result = result;
     slot->complete = true;
+    agg->appReporting = true;
     /* Only displayed frames advance the cursor — matches Steam's
      * RecordFrameComplete, where IsDisplayed() (result == 1) gates the
      * lastDisplayedFrameId write. Dropped frames sit in the ring waiting

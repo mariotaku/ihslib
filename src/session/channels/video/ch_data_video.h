@@ -50,3 +50,9 @@ enum {
 };
 
 IHS_SessionChannel *IHS_SessionChannelDataVideoCreate(IHS_Session *session, const CStartVideoDataMsg *message);
+
+/**
+ * Report the frames since the last call to the host. The channel calls this once a second.
+ * Only in the header so tests don't have to wait for that.
+ */
+void IHS_SessionChannelVideoReportStats(IHS_SessionChannel *channel);
