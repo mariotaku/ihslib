@@ -4,6 +4,7 @@ target_sources(ihslib PRIVATE
         frame.c
         window.c
         frame_crypto.c
+        input_mark.c
         frame_stats.c
         callbacks.c
         retransmission.c)
