@@ -19,6 +19,9 @@ ihs_add_test(frame_stats test_frame_stats.c)
 ihs_add_test(input_mark test_input_mark.c)
 target_link_libraries(ihstest_input_mark PRIVATE ihs-test-session)
 
+ihs_add_test(input_mouse test_input_mouse.c)
+target_link_libraries(ihstest_input_mouse PRIVATE ihs-test-session)
+
 ihs_add_test(packets_window test_packets_window.c)
 
 ihs_add_test(data_channel test_data_channel.c)

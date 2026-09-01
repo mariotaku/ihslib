@@ -96,6 +96,22 @@ struct IHS_Session {
      * carries its own lock rather than borrowing the base lock off the 60 fps path.
      */
     IHS_SessionInputMarks inputMarks;
+    /**
+     * Pending coalesced pointer motion, mirroring the per-source slot CStreamPlayer keeps at
+     * +0x920 and folds together in QueueMouseMotion @ 0x22d120. Absolute position overwrites,
+     * relative movement accumulates, and the whole thing goes out as one message on flush.
+     * The reference has two slots (mouse and touch); ihslib has no such split, so one is enough.
+     */
+    struct {
+        IHS_Mutex *lock;
+        bool pending;
+        /** True once an absolute position has been queued; x/y stay sticky across flushes. */
+        bool hasPosition;
+        float x;
+        float y;
+        int dx;
+        int dy;
+    } mouseMotion;
     struct IHS_FrameStatsAggregator *frameStats;
     struct {
         const IHS_StreamSessionCallbacks *session;

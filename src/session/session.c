@@ -76,6 +76,7 @@ IHS_Session *IHS_SessionCreate(const IHS_ClientConfig *clientConfig, const IHS_S
     IHS_RetransmissionInit(&session->retransmission, session);
     session->hidManager = IHS_HIDManagerCreate();
     IHS_SessionInputMarksInit(&session->inputMarks);
+    session->mouseMotion.lock = IHS_MutexCreate();
     session->frameStats = IHS_FrameStatsAggregatorCreate();
 
     // Default the negotiated-streaming flags to true; OnSetClientConfig will reflect the
@@ -119,6 +120,7 @@ void IHS_SessionDestroy(IHS_Session *session) {
     }
     IHS_HIDManagerDestroy(session->hidManager);
     IHS_SessionInputMarksDeinit(&session->inputMarks);
+    IHS_MutexDestroy(session->mouseMotion.lock);
     IHS_FrameStatsAggregatorDestroy(session->frameStats);
     IHS_TimerDestroy(session->timers);
     IHS_RetransmissionDeinit(&session->retransmission);
