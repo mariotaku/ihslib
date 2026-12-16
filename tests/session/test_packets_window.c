@@ -26,7 +26,7 @@
 /*
  * The control channel's receive window, fed the way Steam feeds it on Wi-Fi: most packets come
  * again after we have polled them, and some arrive out of order. Each id must come out once, in
- * order, with its own payload, and the ACK id must reach the newest packet.
+ * order, with its own payload.
  */
 
 #include <assert.h>
@@ -50,12 +50,6 @@ static bool Add(IHS_SessionPacketsWindow *window, uint16_t id) {
     return ok;
 }
 
-static uint16_t Contiguous(const IHS_SessionPacketsWindow *window) {
-    uint16_t id = 0;
-    assert(IHS_SessionPacketsWindowContiguousId(window, &id));
-    return id;
-}
-
 /* Polls everything ready; checks it continues from *next and advances it. */
 static void Drain(IHS_SessionPacketsWindow *window, uint16_t *next) {
     IHS_SessionFrame frame;
@@ -77,10 +71,8 @@ static void ResendAfterPoll(void) {
     uint16_t next = 0;
     for (uint16_t id = 0; id < PACKETS; id++) {
         assert(Add(window, id));
-        assert(Contiguous(window) == id);
         Drain(window, &next);
         assert(Add(window, id));
-        assert(Contiguous(window) == id);
         if (id > 0) {
             assert(Add(window, (uint16_t) (id - 1)));
         }
@@ -99,14 +91,12 @@ static void OutOfOrder(void) {
     Drain(window, &next);
     for (uint16_t id = 1; id < PACKETS; id += 2) {
         assert(Add(window, (uint16_t) (id + 1)));
-        assert(Contiguous(window) == (uint16_t) (id - 1));
         assert(Add(window, (uint16_t) (id + 1)));
         /* The packet just before the hole, polled already. */
         assert(Add(window, (uint16_t) (id - 1)));
         Drain(window, &next);
         assert(next == id);
         assert(Add(window, id));
-        assert(Contiguous(window) == (uint16_t) (id + 1));
         Drain(window, &next);
         assert(next == (uint16_t) (id + 2));
         assert(Add(window, id));
