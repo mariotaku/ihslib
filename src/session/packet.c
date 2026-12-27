@@ -134,7 +134,11 @@ void IHS_SessionPacketClear(IHS_SessionPacket *packet, bool freeData) {
 uint32_t IHS_SessionPacketTimestamp() {
     struct timespec tp;
     clock_gettime(CLOCK_MONOTONIC, &tp);
-    uint64_t nsec = tp.tv_nsec * 65536 / 1000000000;
-    uint32_t sec = tp.tv_sec * 65536;
-    return sec + nsec;
+    return IHS_SessionPacketTimestampFromTime((int32_t) tp.tv_sec, (int32_t) tp.tv_nsec);
+}
+
+uint32_t IHS_SessionPacketTimestampFromTime(int32_t sec, int32_t nsec) {
+    // time_t and long are 32 bits on webOS, so widen before multiplying. Otherwise the fraction overflows, and the
+    // clock only advances once per second.
+    return (uint32_t) ((uint64_t) sec * 65536 + (uint64_t) nsec * 65536 / 1000000000);
 }

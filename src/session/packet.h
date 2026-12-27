@@ -137,3 +137,8 @@ size_t IHS_SessionPacketSize(const IHS_SessionPacket *packet);
 void IHS_SessionPacketClear(IHS_SessionPacket *packet, bool freeData);
 
 uint32_t IHS_SessionPacketTimestamp();
+
+/**
+ * Convert a monotonic time to 1/65536 second units, wrapping around every 65536 seconds.
+ */
+uint32_t IHS_SessionPacketTimestampFromTime(int32_t sec, int32_t nsec);
