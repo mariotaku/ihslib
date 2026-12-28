@@ -52,7 +52,6 @@ typedef struct IHS_SessionChannelVideo {
         uint16_t frameCounter;
         uint64_t waitingKeyFrame;
         uint64_t lastStatsTime;
-        bool frameStarted;
         bool frameFinished;
     } states;
     struct {
@@ -252,35 +251,34 @@ static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrame
     }
     if (vhead.flags & VideoFrameFlagEncrypted) {
         const IHS_SessionInfo *config = &channel->session->info;
-        IHS_Buffer plain;
-        IHS_BufferInit(&plain, 0, 0);
-        IHS_BufferEnsureMaxSizeExact(&plain, body->size);
+        // Decrypt in place, like CStreamDecoderVideo does: the plaintext is never longer than the
+        // ciphertext, and the partial frame takes ownership of `body` either way. Decrypting into a
+        // scratch buffer would mean an alloc/free pair per packet on the 60 fps hot path.
         size_t outLen = body->size;
         int decryptRet = IHS_CryptoSymmetricDecryptWithIV(IHS_BufferPointer(body), body->size,
                                                           EmptyIV, sizeof(EmptyIV),
                                                           config->sessionKey, config->sessionKeyLen,
-                                                          IHS_BufferPointer(&plain), &outLen);
+                                                          IHS_BufferPointer(body), &outLen);
         if (decryptRet != 0) {
             IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Video",
                            "Failed to decrypt video frame: %d, request keyframe", decryptRet);
-            IHS_BufferClear(&plain, true);
             IHS_SessionChannelDataLost(channel);
             videoCh->states.waitingKeyFrame = IHS_TimerNow();
             goto unlock;
         }
-        plain.size = outLen;
-        AddPartialFrame(videoCh, header->id, header->timestamp, &vhead, &plain);
-        IHS_BufferClear(&plain, true);
-    } else {
-        AddPartialFrame(videoCh, header->id, header->timestamp, &vhead, body);
+        body->size = outLen;
     }
+    AddPartialFrame(videoCh, header->id, header->timestamp, &vhead, body);
 
     if (AssembleFrame(channel)) {
         IHS_StreamVideoSubmitResult result = SubmitFrame(channel, &videoCh->frame.buffer, videoCh->frame.flags);
         IHS_BufferClear(&videoCh->frame.buffer, false);
         videoCh->frame.flags = 0;
         videoCh->states.frameFinished = false;
-        videoCh->states.frameStarted = false;
+        // Defensive: the happy path resets this inside AssembleFrame when the last fragment carries
+        // SubFrameAdvance|FrameFinish. A frame that finishes without that combo would otherwise leave
+        // a stale counter and stall the next frame until a keyframe arrives.
+        videoCh->frame.expectedSubFrameStart = 0;
         videoCh->states.frameCounter++;
         if (result == IHS_StreamVideoSubmitReportLost) {
             // After the buffer cleanup, so the reset sees the same state a fresh frame would.
@@ -345,11 +343,23 @@ static bool AssembleFrame(IHS_SessionChannel *channel) {
 
 static void AddPartialFrame(IHS_SessionChannelVideo *channel, uint16_t frameId, uint32_t timestamp,
                             const IHS_VideoFrameHeader *header, IHS_Buffer *data) {
-    // Find reset matching cur frame
+    // Find the first pending fragment this one must be placed before.
     IHS_VideoPartialFrame *cur = NULL;
-    IHS_VideoPartialFramesForEach (cur, &channel->frame.partial) {
-        if (frameId == cur->frameId && header->subFrameEnd < cur->header.subFrameStart) {
-            break;
+    IHS_VideoPartialFrame *tail = channel->frame.partial.tail;
+    // Fast path for in-order arrival, which is the overwhelmingly common case and used to walk the
+    // whole list to conclude nothing matched. Insertions only ever place a node before the first
+    // same-frame node with a larger subFrameStart, so within a frame the list stays ascending and
+    // the tail holds that frame's largest subFrameStart. If the predicate fails against the tail it
+    // fails against every earlier node of the same frame too, so appending is provably identical to
+    // the scan. Only when the tail belongs to a different frame can an older frame's group still be
+    // pending further up, and then the full walk is still needed.
+    if (tail != NULL && frameId == tail->frameId && header->subFrameEnd >= tail->header.subFrameStart) {
+        cur = NULL;
+    } else {
+        IHS_VideoPartialFramesForEach (cur, &channel->frame.partial) {
+            if (frameId == cur->frameId && header->subFrameEnd < cur->header.subFrameStart) {
+                break;
+            }
         }
     }
     IHS_VideoPartialFrame *inserted;
@@ -392,7 +402,6 @@ static void ApplyDecoderReset(IHS_SessionChannel *channel) {
     IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Video", "Decoder reset, request keyframe");
     DiscardPending(videoCh);
     videoCh->states.frameFinished = false;
-    videoCh->states.frameStarted = false;
     videoCh->states.waitingKeyFrame = IHS_TimerNow();
     // Second request of the pair. HandlePendingResets sends one once the reset completes, on top of
     // the one FinalDecode @ 0x203844 already sent from the decoder thread; this is the one that
