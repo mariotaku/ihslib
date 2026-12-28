@@ -85,6 +85,16 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
         session->callbacks.session->configuring(session, &ihsConf, session->callbackContexts.session);
     }
 
+    const bool sized = ihsConf.maxWidth > 0 && ihsConf.maxHeight > 0;
+    const uint32_t width = sized ? ihsConf.maxWidth : 1920, height = sized ? ihsConf.maxHeight : 1080;
+    const uint32_t framerateNumerator = ihsConf.maxFramerate > 0 ? ihsConf.maxFramerate : 5994;
+    const uint32_t framerateDenominator = ihsConf.maxFramerate > 0 ? 1 : 100;
+    int32_t bitrateKbps = 30000;
+    if (ihsConf.maxBitrateKbps > 0) {
+        // The burst bitrate is three times this, in a signed field
+        bitrateKbps = ihsConf.maxBitrateKbps < INT32_MAX / 3 ? (int32_t) ihsConf.maxBitrateKbps : INT32_MAX / 3;
+    }
+
     EStreamAudioCodec audioCodec = k_EStreamAudioCodecNone;
     EStreamVideoCodec videoCodec = k_EStreamVideoCodecNone;
     if (ihsConf.enableAudio) {
@@ -124,10 +134,10 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
     config.selected_video_codec = videoCodec;
 
     CStreamVideoMode availableVideoMode = CSTREAM_VIDEO_MODE__INIT;
-    availableVideoMode.width = 1920;
-    availableVideoMode.height = 1080;
-    PROTOBUF_C_SET_VALUE(availableVideoMode, refresh_rate_numerator, 5994);
-    PROTOBUF_C_SET_VALUE(availableVideoMode, refresh_rate_denominator, 100);
+    availableVideoMode.width = width;
+    availableVideoMode.height = height;
+    PROTOBUF_C_SET_VALUE(availableVideoMode, refresh_rate_numerator, framerateNumerator);
+    PROTOBUF_C_SET_VALUE(availableVideoMode, refresh_rate_denominator, framerateDenominator);
 
     CStreamVideoMode *availableVideoModes[] = {&availableVideoMode};
     config.n_available_video_modes = 1;
@@ -137,8 +147,9 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
 
     CStreamingClientConfig clientConfig = CSTREAMING_CLIENT_CONFIG__INIT;
 
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_resolution_x, 0);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_resolution_y, 0);
+    // Current Steam takes the picture size from here alone. 0 leaves it at 1920x1080, whatever the video mode above says.
+    PROTOBUF_C_SET_VALUE(clientConfig, maximum_resolution_x, sized ? width : 0);
+    PROTOBUF_C_SET_VALUE(clientConfig, maximum_resolution_y, sized ? height : 0);
     PROTOBUF_C_SET_VALUE(clientConfig, enable_hardware_decoding, true);
     PROTOBUF_C_SET_VALUE(clientConfig, enable_performance_overlay, true);
     if (ihsConf.enableAudio) {
@@ -154,10 +165,10 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
         PROTOBUF_C_SET_VALUE(clientConfig, enable_microphone_streaming, true);
     }
     PROTOBUF_C_SET_VALUE(clientConfig, enable_video_streaming, true);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_framerate_numerator, 5994);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_framerate_denominator, 100);
+    PROTOBUF_C_SET_VALUE(clientConfig, maximum_framerate_numerator, framerateNumerator);
+    PROTOBUF_C_SET_VALUE(clientConfig, maximum_framerate_denominator, framerateDenominator);
     PROTOBUF_C_SET_VALUE(clientConfig, quality, k_EStreamQualityBalanced);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_bitrate_kbps, 30000);
+    PROTOBUF_C_SET_VALUE(clientConfig, maximum_bitrate_kbps, bitrateKbps);
     if (ihsConf.enableHevc) {
         PROTOBUF_C_SET_VALUE(clientConfig, enable_video_hevc, true);
     }
@@ -174,8 +185,8 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
                              "\t\"VideoDisplayX\"\t\"1920\"\n\t\"VideoDisplayY\"\t\"1080\"\n"
                              "\t\"VideoDisplayNameID\"\t\"JN-MD133BFHDR\"\n}\n";
     PROTOBUF_C_SET_VALUE(clientCaps, system_can_suspend, true);
-    PROTOBUF_C_SET_VALUE(clientCaps, maximum_decode_bitrate_kbps, 30000);
-    PROTOBUF_C_SET_VALUE(clientCaps, maximum_burst_bitrate_kbps, 90000);
+    PROTOBUF_C_SET_VALUE(clientCaps, maximum_decode_bitrate_kbps, bitrateKbps);
+    PROTOBUF_C_SET_VALUE(clientCaps, maximum_burst_bitrate_kbps, bitrateKbps * 3);
     if (ihsConf.enableHevc) {
         PROTOBUF_C_SET_VALUE(clientCaps, supports_video_hevc, true);
     }
