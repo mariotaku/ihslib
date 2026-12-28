@@ -267,8 +267,11 @@ static void SessionSendWorker(void *context) {
         QueuedPacket *queued;
         // Poll the first item in the queue
         while ((queued = IHS_QueuePoll(session->sendQueue)) == NULL) {
-            // Wait till someone add item into the queue
-            IHS_CondWait(session->sendQueueCond, session->sendQueueMutex);
+            // Wait till someone add item into the queue. Check for the interruption with the mutex held first: it may
+            // have come after the check above, and its signal would be missed.
+            if (!session->base.interrupted) {
+                IHS_CondWait(session->sendQueueCond, session->sendQueueMutex);
+            }
             if (session->base.interrupted) {
                 IHS_MutexUnlock(session->sendQueueMutex);
                 return;

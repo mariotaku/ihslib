@@ -50,7 +50,6 @@ IHS_SessionChannel *IHS_SessionChannelDataCreate(const IHS_SessionChannelDataCla
 
 void IHS_SessionChannelDataInit(IHS_SessionChannel *channel, uint16_t windowCapacity) {
     IHS_SessionChannelData *dataCh = (IHS_SessionChannelData *) channel;
-    dataCh->lock = IHS_MutexCreate();
     dataCh->windowLock = IHS_MutexCreate();
     dataCh->windowCond = IHS_CondCreate();
     dataCh->window = IHS_SessionPacketsWindowCreate(windowCapacity);
@@ -70,7 +69,6 @@ void IHS_SessionChannelDataDeinit(IHS_SessionChannel *channel) {
     IHS_MutexDestroy(dataCh->windowLock);
     IHS_CondDestroy(dataCh->windowCond);
     dataCh->window = NULL;
-    IHS_MutexDestroy(dataCh->lock);
 }
 
 void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPacket *packet) {
@@ -125,10 +123,12 @@ static void DataThreadWorker(IHS_SessionChannelData *channel) {
         return;
     }
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "%s channel started", channelName);
-    while (!channel->interrupted) {
+    for (;;) {
         IHS_MutexLock(channel->windowLock);
-        bool hasFrame;
-        for (;;) {
+        bool hasFrame = false;
+        /* Only look at interrupted while holding windowLock, which is not let go before the wait. If the stop came
+         * between the check and the wait, its signal would be missed and the worker would never wake up. */
+        while (!channel->interrupted) {
             /* Discard before every poll, not only when no frame is ready. A lost packet keeps the head frame
              * incomplete forever, so waiting must not skip the discard; and when the consumer has fallen behind,
              * complete frames older than DISCARD_DIFF must go too, or the whole backlog is played late. */
@@ -141,15 +141,13 @@ static void DataThreadWorker(IHS_SessionChannelData *channel) {
                 break;
             }
             IHS_CondWait(channel->windowCond, channel->windowLock);
-            if (channel->interrupted) {
-                break;
-            }
         }
         IHS_MutexUnlock(channel->windowLock);
-        if (hasFrame) {
-            ReceivedFrame(channel, &frame);
-            IHS_SessionPacketsWindowReleaseFrame(&frame);
+        if (!hasFrame) {
+            break;
         }
+        ReceivedFrame(channel, &frame);
+        IHS_SessionPacketsWindowReleaseFrame(&frame);
     }
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "Stopping %s channel", channelName);
     IHS_BufferClear(&frame.body, true);
@@ -157,14 +155,8 @@ static void DataThreadWorker(IHS_SessionChannelData *channel) {
 }
 
 static void DataThreadInterrupt(IHS_SessionChannelData *channel) {
-    if (channel->interrupted) {
-        return;
-    }
-    IHS_MutexLock(channel->lock);
-    channel->interrupted = true;
-    IHS_MutexUnlock(channel->lock);
-
     IHS_MutexLock(channel->windowLock);
+    channel->interrupted = true;
     IHS_CondSignal(channel->windowCond);
     IHS_MutexUnlock(channel->windowLock);
 }
