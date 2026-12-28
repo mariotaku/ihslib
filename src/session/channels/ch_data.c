@@ -127,12 +127,17 @@ static void DataThreadWorker(IHS_SessionChannelData *channel) {
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "%s channel started", channelName);
     while (!channel->interrupted) {
         IHS_MutexLock(channel->windowLock);
-        uint16_t discarded = IHS_SessionPacketsWindowDiscard(channel->window, DISCARD_DIFF);
-        if (discarded > 0) {
-            IHS_SessionLog(channel->base.session, IHS_LogLevelDebug, channelName, "Discarded %u packets", discarded);
-        }
         bool hasFrame;
         while (!(hasFrame = IHS_SessionPacketsWindowPoll(channel->window, &frame))) {
+            /* A lost packet keeps the head frame incomplete forever. Drop what is older than DISCARD_DIFF on
+             * every wake-up instead of only once per delivered frame, or the channel stalls until the window
+             * is full (a frozen picture / no audio while the host sends little data). */
+            uint16_t discarded = IHS_SessionPacketsWindowDiscard(channel->window, DISCARD_DIFF);
+            if (discarded > 0) {
+                IHS_SessionLog(channel->base.session, IHS_LogLevelDebug, channelName, "Discarded %u packets",
+                               discarded);
+                continue;
+            }
             IHS_CondWait(channel->windowCond, channel->windowLock);
             if (channel->interrupted) {
                 break;
