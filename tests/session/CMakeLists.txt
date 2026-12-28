@@ -18,4 +18,7 @@ ihs_add_test(frame_stats test_frame_stats.c)
 
 ihs_add_test(packets_window test_packets_window.c)
 
+ihs_add_test(data_channel test_data_channel.c)
+target_link_libraries(ihstest_data_channel PRIVATE ihs-test-session)
+
 add_subdirectory(video)
