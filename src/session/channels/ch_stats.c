@@ -25,6 +25,7 @@
 
 #include <stdlib.h>
 #include "ch_stats.h"
+#include "session/session_pri.h"
 #include "ihs_buffer.h"
 #include "ihs_buffer_ext.h"
 
@@ -41,10 +42,17 @@ IHS_SessionChannel *IHS_SessionChannelStatsCreate(IHS_Session *session) {
 bool IHS_SessionChannelStatsSend(IHS_SessionChannel *channel, EStreamStatsMessage type,
                                  const ProtobufCMessage *message, int32_t packetId) {
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeReliable, true, packetId);
-    IHS_BufferAppendUInt8(&packet.body, type);
-    IHS_BufferAppendMessage(&packet.body, message);
-    bool ret = IHS_SessionChannelQueuePacket(channel, &packet, true);
+    // Header last: a message that isn't sent must not use up a packet id, or the host would wait for it
+    bool ret = IHS_SessionPacketBodyInitialize(&packet.body, true) &&
+               IHS_BufferAppendUInt8(&packet.body, type) != 0 &&
+               IHS_BufferAppendMessage(&packet.body, message) == protobuf_c_message_get_packed_size(message);
+    if (ret) {
+        IHS_SessionChannelInitializePacketHeader(channel, &packet.header, IHS_SessionPacketTypeReliable, true,
+                                                 packetId);
+        ret = IHS_SessionChannelQueuePacket(channel, &packet, true);
+    } else {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Stats", "No room for stats message %d, not sent", type);
+    }
     IHS_SessionPacketClear(&packet, true);
     return ret;
 }

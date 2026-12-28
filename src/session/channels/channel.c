@@ -159,15 +159,20 @@ void IHS_SessionChannelInitializePacketHeader(IHS_SessionChannel *channel, IHS_S
 
 bool IHS_SessionChannelInitializePacket(IHS_SessionChannel *channel, IHS_SessionPacket *packet,
                                         IHS_SessionPacketType type, bool hasCrc, int32_t packetId) {
+    // Body first, so that a failure doesn't use up a packet id
+    if (!IHS_SessionPacketBodyInitialize(&packet->body, hasCrc)) {
+        return false;
+    }
     IHS_SessionChannelInitializePacketHeader(channel, &packet->header, type, hasCrc, packetId);
-    IHS_SessionPacketBodyInitialize(&packet->body, hasCrc);
     return true;
 }
 
 bool IHS_SessionChannelInitializeFrame(IHS_SessionChannel *channel, IHS_SessionFrame *frame,
                                        IHS_SessionPacketType type, bool hasCrc, int32_t packetId) {
+    if (!IHS_SessionFrameBodyInitialize(&frame->body, hasCrc)) {
+        return false;
+    }
     IHS_SessionChannelInitializePacketHeader(channel, &frame->header, type, hasCrc, packetId);
-    IHS_SessionFrameBodyInitialize(&frame->body, hasCrc);
     return true;
 }
 
@@ -200,9 +205,12 @@ bool IHS_SessionChannelQueueFrame(IHS_SessionChannel *channel, IHS_SessionFrame 
 void IHS_SessionChannelPacketAck(IHS_SessionChannel *channel, int32_t packetId, bool ok) {
     IHS_SessionPacket packet;
     IHS_SessionPacketType type = ok ? IHS_SessionPacketTypeACK : IHS_SessionPacketTypeNACK;
-    IHS_SessionChannelInitializePacket(channel, &packet, type, true, packetId);
-    IHS_BufferAppendUInt32LE(&packet.body, IHS_SessionPacketTimestamp());
-    IHS_SessionChannelQueuePacket(channel, &packet, false);
+    if (IHS_SessionChannelInitializePacket(channel, &packet, type, true, packetId) &&
+        IHS_BufferAppendUInt32LE(&packet.body, IHS_SessionPacketTimestamp()) != 0) {
+        IHS_SessionChannelQueuePacket(channel, &packet, false);
+    } else {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Channel", "No memory for ACK of packet %d", packetId);
+    }
     IHS_SessionPacketClear(&packet, true);
 }
 
@@ -238,9 +246,10 @@ static bool SessionChannelQueueFramePackets(IHS_SessionChannel *channel, IHS_Ses
              */
             packet.header.packetId = IHS_SessionChannelNextPacketId(channel);
         }
-        IHS_SessionPacketBodyInitialize(&packet.body, packet.header.hasCrc);
-        IHS_BufferAppendMem(&packet.body, IHS_BufferPointer(&frame->body), packetBodySize);
-        bool ret = IHS_SessionQueuePacket(channel->session, &packet, enableRetransmit);
+        bool ret = IHS_SessionPacketBodyInitialize(&packet.body, packet.header.hasCrc) &&
+                   IHS_BufferAppendMem(&packet.body, IHS_BufferPointer(&frame->body), packetBodySize) ==
+                   packetBodySize &&
+                   IHS_SessionQueuePacket(channel->session, &packet, enableRetransmit);
         IHS_SessionPacketClear(&packet, true);
         if (!ret) {
             return false;

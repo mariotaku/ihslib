@@ -28,6 +28,9 @@
 #include "ihslib/common.h"
 #include "ihslib/buffer.h"
 
+// Largest UDP payload over IPv4: 65535 minus the IP and UDP headers
+#define IHS_UDP_MAX_PAYLOAD_SIZE 65507
+
 typedef struct IHS_UDPSocket IHS_UDPSocket;
 
 typedef struct IHS_UDPPacket {

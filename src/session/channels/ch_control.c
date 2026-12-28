@@ -96,34 +96,51 @@ bool IHS_SessionChannelControlSend(IHS_SessionChannel *channel, EStreamControlMe
     // that message as a decrypt failure without acknowledging it, and we retransmit into the void.
     IHS_MutexLock(control->sendLock);
     IHS_SessionFrame frame;
-    IHS_SessionChannelInitializeFrame(channel, &frame, IHS_SessionPacketTypeReliable, true, packetId);
-    IHS_SessionLog(channel->session, logLevel, "Control", "Send control message: %s, id=%u", value->name,
-                   frame.header.packetId);
-    IHS_BufferAppendUInt8(&frame.body, type);
-    if (IsMessageEncrypted(type)) {
+    // Build the whole body before taking a packet id: an id or sequence skipped on this reliable channel would leave
+    // the host waiting forever
+    bool built = IHS_SessionFrameBodyInitialize(&frame.body, true) && IHS_BufferAppendUInt8(&frame.body, type) != 0;
+    if (built && IsMessageEncrypted(type)) {
         size_t cipherSize = EncryptedMessageCapacity(messageCapacity);
-        uint8_t *serialized = calloc(1, messageCapacity);
-        size_t serializedLen = protobuf_c_message_pack(message, serialized);
+        uint8_t *serialized = calloc(1, messageCapacity > 0 ? messageCapacity : 1);
         uint8_t *cipher = IHS_BufferPointerForAppend(&frame.body, cipherSize);
-        if (IHS_SessionFrameEncrypt(channel->session, serialized, serializedLen, cipher, &cipherSize,
-                                    control->sendEncryptSequence++) != 0) {
-            free(serialized);
-            IHS_SessionFrameClear(&frame, true);
-            IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Failed to encrypt payload\n");
-            // Unlock first: disconnect runs channel teardown, and nothing holding this lock should
-            // be on the stack when it does.
-            IHS_MutexUnlock(control->sendLock);
-            IHS_SessionDisconnect(channel->session);
-            return false;
+        built = serialized != NULL && cipher != NULL;
+        if (built) {
+            size_t serializedLen = protobuf_c_message_pack(message, serialized);
+            if (IHS_SessionFrameEncrypt(channel->session, serialized, serializedLen, cipher, &cipherSize,
+                                        control->sendEncryptSequence++) != 0) {
+                free(serialized);
+                IHS_SessionFrameClear(&frame, true);
+                IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Failed to encrypt payload\n");
+                // Unlock first: disconnect runs channel teardown, and nothing holding this lock should
+                // be on the stack when it does.
+                IHS_MutexUnlock(control->sendLock);
+                IHS_SessionDisconnect(channel->session);
+                return false;
+            }
+            frame.body.size += cipherSize;
         }
         free(serialized);
-        frame.body.size += cipherSize;
-    } else {
-        IHS_BufferAppendMessage(&frame.body, message);
+    } else if (built) {
+        built = IHS_BufferAppendMessage(&frame.body, message) == messageCapacity;
     }
+    if (!built) {
+        IHS_SessionFrameClear(&frame, true);
+        IHS_MutexUnlock(control->sendLock);
+        IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "No room for %s of %zu bytes, not sent",
+                       value->name, messageCapacity);
+        return false;
+    }
+    IHS_SessionChannelInitializePacketHeader(channel, &frame.header, IHS_SessionPacketTypeReliable, true, packetId);
+    IHS_SessionLog(channel->session, logLevel, "Control", "Send control message: %s, id=%u", value->name,
+                   frame.header.packetId);
     ret = IHS_SessionChannelQueueFrame(channel, &frame, true);
     IHS_SessionFrameClear(&frame, true);
     IHS_MutexUnlock(control->sendLock);
+    if (!ret) {
+        // Part of the message may be queued already, and the reliable stream can't be repaired
+        IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Failed to queue %s", value->name);
+        IHS_SessionDisconnect(channel->session);
+    }
     return ret;
 }
 
