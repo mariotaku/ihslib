@@ -24,8 +24,8 @@
  */
 
 /*
- * The data channel's worker thread, driven through a real channel with a test consumer. Both cases are about
- * staying close to live: after the consumer stalls, and after a packet is lost.
+ * The data channel's worker thread, driven through a real channel with a test consumer. It must stay close to
+ * live after the consumer stalls and after a packet is lost, and it must always stop when told to.
  */
 
 #include <assert.h>
@@ -127,11 +127,6 @@ static IHS_SessionChannel *Open(IHS_Session *session) {
 }
 
 static void Close(IHS_SessionChannel *channel) {
-    /* Let the worker go back to waiting for packets, so it can't be delivering while we stop it. */
-    usleep(20 * 1000);
-    IHS_SessionChannelData *dataCh = (IHS_SessionChannelData *) channel;
-    IHS_MutexLock(dataCh->windowLock);
-    IHS_MutexUnlock(dataCh->windowLock);
     IHS_SessionChannelStop(channel);
     IHS_SessionChannelDestroy(channel);
 }
@@ -174,13 +169,25 @@ static void ResumesAfterLoss(IHS_Session *session) {
     Close(channel);
 }
 
+/* Stop at a slightly different moment each time, so some land just before the worker starts to wait. */
+static void StopsAtAnyMoment(IHS_Session *session) {
+    for (int i = 0; i < 2000; i++) {
+        IHS_SessionChannel *channel = Open(session);
+        for (volatile int spin = 0; spin < i % 400 * 50; spin++) {}
+        Close(channel);
+    }
+}
+
 int main(void) {
+    /* A worker that misses the stop hangs in Close; let the alarm end the test then. */
+    alarm(60);
     IHS_Init();
     lock = IHS_MutexCreate();
     released = IHS_CondCreate();
     IHS_Session *session = IHS_TestSessionCreate();
     SkipsBacklogAfterStall(session);
     ResumesAfterLoss(session);
+    StopsAtAnyMoment(session);
     IHS_SessionDestroy(session);
     IHS_CondDestroy(released);
     IHS_MutexDestroy(lock);
