@@ -86,7 +86,7 @@ static bool AssembleFrame(IHS_SessionChannel *channel);
 
 /**
  * @return false if the frame buffer could not grow to hold the fragment, which caps out at its
- *         2 MB maxCapacity or when the allocator refuses.
+ *         maxCapacity or when the allocator refuses.
  */
 static bool AppendToFrameBuffer(IHS_SessionChannelVideo *channel, const IHS_Buffer *data,
                                 const IHS_VideoFrameHeader *header);
@@ -169,7 +169,7 @@ static void ChannelVideoInit(IHS_SessionChannel *channel, const void *config) {
         memcpy(videoCh->config.codecData, message->codec_data.data, message->codec_data.len);
     }
     videoCh->stateMutex = IHS_MutexCreate();
-    IHS_BufferInit(&videoCh->frame.buffer, 128 * 1024/*128KB*/, 2048 * 1024/*2MB*/);
+    IHS_BufferInit(&videoCh->frame.buffer, 128 * 1024/*128KB*/, IHS_SESSION_DATA_FRAME_MAX_SIZE);
     IHS_VideoPartialFramesInit(&videoCh->frame.partial);
     IHS_SessionChannelDataInit(channel, 2048);
 }

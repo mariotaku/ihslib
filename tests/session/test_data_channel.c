@@ -25,7 +25,7 @@
 
 /*
  * The data channel's worker thread, driven through a real channel with a test consumer. It must stay close to
- * live after the consumer stalls and after a packet is lost, and it must always stop when told to.
+ * live after the consumer stalls and after a packet is lost, deliver large frames whole, and always stop when told to.
  */
 
 #include <assert.h>
@@ -44,6 +44,7 @@ static IHS_Cond *released;
 static bool hold;
 static int delivered[128];
 static int deliveredCount;
+static size_t lastSize;
 
 static void OnInit(IHS_SessionChannel *channel, const void *config) {
     (void) config;
@@ -61,9 +62,9 @@ static void OnStop(IHS_SessionChannel *channel) {
 
 static void OnFrame(IHS_SessionChannel *channel, const IHS_SessionDataFrameHeader *header, IHS_Buffer *body) {
     (void) channel;
-    (void) body;
     assert(header != NULL);
     IHS_MutexLock(lock);
+    lastSize = body->size;
     assert(deliveredCount < (int) (sizeof(delivered) / sizeof(delivered[0])));
     delivered[deliveredCount++] = header->id;
     while (hold) {
@@ -169,6 +170,29 @@ static void ResumesAfterLoss(IHS_Session *session) {
     Close(channel);
 }
 
+/* A keyframe can come as one piece, far larger than 1 MB. */
+static void DeliversLargeFrame(IHS_Session *session) {
+    enum { FRAGMENTS = 250, FRAGMENT_SIZE = 10000 };
+    static uint8_t data[FRAGMENT_SIZE];
+    data[0] = k_EStreamDataPacket;
+    IHS_SessionChannel *channel = Open(session);
+    for (int fragment = 0; fragment < FRAGMENTS; fragment++) {
+        IHS_SessionPacket packet;
+        memset(&packet, 0, sizeof(packet));
+        packet.header.type = fragment == 0 ? IHS_SessionPacketTypeUnreliable : IHS_SessionPacketTypeUnreliableFrag;
+        packet.header.fragmentId = (int16_t) (fragment == 0 ? FRAGMENTS - 1 : fragment - 1);
+        packet.header.packetId = (uint16_t) fragment;
+        packet.header.sendTimestamp = IHS_SESSION_PACKET_TIMESTAMP_FROM_MILLIS(60000);
+        IHS_BufferInit(&packet.body, FRAGMENT_SIZE, FRAGMENT_SIZE);
+        IHS_BufferAppendMem(&packet.body, data, FRAGMENT_SIZE);
+        IHS_SessionChannelReceivedPacket(channel, &packet);
+        IHS_BufferClear(&packet.body, true);
+    }
+    WaitForFrame(0);
+    assert(lastSize == FRAGMENTS * FRAGMENT_SIZE - 1 - IHS_SESSION_DATA_FRAME_HEADER_SIZE);
+    Close(channel);
+}
+
 /* Stop at a slightly different moment each time, so some land just before the worker starts to wait. */
 static void StopsAtAnyMoment(IHS_Session *session) {
     for (int i = 0; i < 2000; i++) {
@@ -187,6 +211,7 @@ int main(void) {
     IHS_Session *session = IHS_TestSessionCreate();
     SkipsBacklogAfterStall(session);
     ResumesAfterLoss(session);
+    DeliversLargeFrame(session);
     StopsAtAnyMoment(session);
     IHS_SessionDestroy(session);
     IHS_CondDestroy(released);

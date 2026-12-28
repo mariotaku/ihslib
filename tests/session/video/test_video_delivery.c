@@ -66,8 +66,9 @@ static IHS_StreamVideoSubmitResult OnSubmit(IHS_Session *session, IHS_Buffer *da
     (void) session;
     (void) context;
     assert(submittedCount < MAX_SUBMITTED);
-    assert(data->size <= sizeof(submitted[0].data));
-    memcpy(submitted[submittedCount].data, IHS_BufferPointer(data), data->size);
+    // Only the start of a large frame is kept; its length is still recorded in full.
+    size_t kept = data->size < sizeof(submitted[0].data) ? data->size : sizeof(submitted[0].data);
+    memcpy(submitted[submittedCount].data, IHS_BufferPointer(data), kept);
     submitted[submittedCount].len = data->size;
     submitted[submittedCount].flags = flags;
     submittedCount++;
@@ -89,7 +90,7 @@ static IHS_SessionChannel *channel = NULL;
  */
 static void Feed(uint16_t frameId, uint32_t timestamp, uint16_t sequence, uint8_t flags,
                  uint16_t subFrameStart, uint16_t subFrameEnd, const uint8_t *payload, size_t payloadLen) {
-    IHS_Buffer body = IHS_BUFFER_INIT(VIDEO_HEADER_SIZE + payloadLen, 4096);
+    IHS_Buffer body = IHS_BUFFER_INIT(VIDEO_HEADER_SIZE + payloadLen, VIDEO_HEADER_SIZE + payloadLen);
     uint8_t head[VIDEO_HEADER_SIZE];
     size_t offset = 0;
     offset += IHS_WriteUInt16LE(&head[offset], sequence);
@@ -365,6 +366,44 @@ static void test_undecryptable_frame_requests_keyframe(void) {
     assert(TakeKeyframeRequests() == 1);
 }
 
+/**
+ * A keyframe may take up the whole maximum. One byte more is dropped and reported as a loss, and the next keyframe
+ * plays again.
+ */
+static void test_frame_size_limit(void) {
+    const size_t pieceLen = IHS_SESSION_DATA_FRAME_MAX_SIZE / 4;
+    uint8_t *piece = malloc(pieceLen);
+    assert(piece != NULL);
+    memset(piece, 0x5A, pieceLen);
+    const uint8_t extra = 0x5B;
+
+    Reset();
+    for (int i = 0; i < 4; i++) {
+        Feed(1, 1000, (uint16_t) i, (i == 0 ? VideoFrameFlagKeyFrame : 0) | VideoFrameFlagSubFrameAdvance |
+                                    (i == 3 ? VideoFrameFlagFrameFinish : 0),
+             (uint16_t) (i * 10), (uint16_t) (i * 10 + 9), piece, pieceLen);
+    }
+    assert(submittedCount == 1);
+    assert(submitted[0].len == IHS_SESSION_DATA_FRAME_MAX_SIZE);
+    assert(TakeKeyframeRequests() == 0);
+
+    Reset();
+    for (int i = 0; i < 4; i++) {
+        Feed(2, 2000, (uint16_t) i, (i == 0 ? VideoFrameFlagKeyFrame : 0) | VideoFrameFlagSubFrameAdvance,
+             (uint16_t) (i * 10), (uint16_t) (i * 10 + 9), piece, pieceLen);
+    }
+    Feed(2, 2000, 4, VideoFrameFlagSubFrameAdvance | VideoFrameFlagFrameFinish, 40, 49, &extra, 1);
+    assert(submittedCount == 0);
+    assert(TakeKeyframeRequests() == 1);
+
+    Feed(3, 3000, 5, VideoFrameFlagKeyFrame | VideoFrameFlagSubFrameAdvance | VideoFrameFlagFrameFinish, 0, 9,
+         &extra, 1);
+    assert(submittedCount == 1);
+    assert(submitted[0].len == 1);
+    assert(TakeKeyframeRequests() == 0);
+    free(piece);
+}
+
 int main(void) {
     SetUp();
     test_single_frame();
@@ -375,6 +414,7 @@ int main(void) {
     test_frame_finished_without_advance_does_not_stall_next();
     test_encrypted_frame();
     test_undecryptable_frame_requests_keyframe();
+    test_frame_size_limit();
     TearDown();
     printf("video delivery tests OK\n");
     return 0;

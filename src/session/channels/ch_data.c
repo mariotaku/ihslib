@@ -119,7 +119,7 @@ size_t IHS_SessionChannelDataFrameHeaderParse(IHS_SessionDataFrameHeader *header
 static void DataThreadWorker(IHS_SessionChannelData *channel) {
     const IHS_SessionChannelDataClass *cls = (const IHS_SessionChannelDataClass *) channel->base.cls;
     IHS_SessionFrame frame;
-    IHS_BufferInit(&frame.body, 1024, 1024 * 1024);
+    IHS_BufferInit(&frame.body, 1024, IHS_SESSION_DATA_FRAME_MAX_SIZE);
     const char *channelName = DataChannelName(channel->base.type);
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "Starting %s channel", channelName);
     if (!cls->start((IHS_SessionChannel *) channel)) {
