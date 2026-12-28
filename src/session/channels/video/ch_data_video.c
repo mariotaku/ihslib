@@ -84,7 +84,11 @@ static size_t VideoFrameHeaderParse(IHS_VideoFrameHeader *header, const uint8_t 
  */
 static bool AssembleFrame(IHS_SessionChannel *channel);
 
-static void AppendToFrameBuffer(IHS_SessionChannelVideo *channel, const IHS_Buffer *data,
+/**
+ * @return false if the frame buffer could not grow to hold the fragment, which caps out at its
+ *         maxCapacity or when the allocator refuses.
+ */
+static bool AppendToFrameBuffer(IHS_SessionChannelVideo *channel, const IHS_Buffer *data,
                                 const IHS_VideoFrameHeader *header);
 
 /**
@@ -165,7 +169,7 @@ static void ChannelVideoInit(IHS_SessionChannel *channel, const void *config) {
         memcpy(videoCh->config.codecData, message->codec_data.data, message->codec_data.len);
     }
     videoCh->stateMutex = IHS_MutexCreate();
-    IHS_BufferInit(&videoCh->frame.buffer, 128 * 1024/*128KB*/, 2048 * 1024/*2MB*/);
+    IHS_BufferInit(&videoCh->frame.buffer, 128 * 1024/*128KB*/, IHS_SESSION_DATA_FRAME_MAX_SIZE);
     IHS_VideoPartialFramesInit(&videoCh->frame.partial);
     IHS_SessionChannelDataInit(channel, 2048);
 }
@@ -330,7 +334,17 @@ static bool AssembleFrame(IHS_SessionChannel *channel) {
             }
         }
         // append buffer
-        AppendToFrameBuffer(videoCh, &partial->data, &partial->header);
+        if (!AppendToFrameBuffer(videoCh, &partial->data, &partial->header)) {
+            // The assembled frame outgrew its buffer. Nothing partial is worth keeping, so throw the
+            // whole assembly away and resynchronise the way every other unrecoverable path here does.
+            IHS_SessionLog(channel->session, IHS_LogLevelError, "Video",
+                           "Frame buffer could not grow for frame %u, request keyframe", partial->frameId);
+            DiscardPending(videoCh);
+            videoCh->states.frameFinished = false;
+            IHS_SessionChannelDataLost(channel);
+            videoCh->states.waitingKeyFrame = IHS_TimerNow();
+            return false;
+        }
         if (partial->header.flags & VideoFrameFlagFrameFinish) {
             videoCh->states.frameFinished = true;
         }
@@ -420,14 +434,17 @@ static void DiscardPending(IHS_SessionChannelVideo *channel) {
     channel->frame.expectedSubFrameStart = 0;
 }
 
-static void AppendToFrameBuffer(IHS_SessionChannelVideo *channel, const IHS_Buffer *data,
+static bool AppendToFrameBuffer(IHS_SessionChannelVideo *channel, const IHS_Buffer *data,
                                 const IHS_VideoFrameHeader *header) {
+    bool appended;
     switch (channel->config.codec) {
         case IHS_StreamVideoCodecH264:
-            IHS_SessionVideoFrameAppendH264(&channel->frame.buffer, IHS_BufferPointer(data), data->size, header);
+            appended = IHS_SessionVideoFrameAppendH264(&channel->frame.buffer, IHS_BufferPointer(data), data->size,
+                                                       header);
             break;
         case IHS_StreamVideoCodecHEVC:
-            IHS_SessionVideoFrameAppendHEVC(&channel->frame.buffer, IHS_BufferPointer(data), data->size, header);
+            appended = IHS_SessionVideoFrameAppendHEVC(&channel->frame.buffer, IHS_BufferPointer(data), data->size,
+                                                       header);
             break;
         default: {
             IHS_SessionLog(((IHS_SessionChannel *) channel)->session, IHS_LogLevelFatal, "Video",
@@ -435,9 +452,13 @@ static void AppendToFrameBuffer(IHS_SessionChannelVideo *channel, const IHS_Buff
             abort();
         }
     }
+    if (!appended) {
+        return false;
+    }
     if (header->flags & VideoFrameFlagKeyFrame) {
         channel->frame.flags |= IHS_StreamVideoFrameKeyFrame;
     }
+    return true;
 }
 
 static IHS_StreamVideoSubmitResult SubmitFrame(IHS_SessionChannel *channel, IHS_Buffer *data,

@@ -7,6 +7,9 @@ ihs_add_test(ip_address test_ip_address.c)
 ihs_add_test(window test_window.c)
 target_link_libraries(ihstest_window PRIVATE ihs-test-session)
 
+ihs_add_test(message_limits test_message_limits.c)
+target_link_libraries(ihstest_message_limits PRIVATE ihs-test-session)
+
 ihs_add_test(timer test_timer.c)
 ihs_add_test(disconnect_destroy test_disconnect_destroy.c)
 target_link_libraries(ihstest_disconnect_destroy PRIVATE ihs-test-session)

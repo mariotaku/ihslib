@@ -104,24 +104,30 @@ static void ChannelMicrophoneDeinit(IHS_SessionChannel *channel) {
 bool IHS_SessionChannelDataMicrophoneSend(IHS_SessionChannel *channel, const uint8_t *data, size_t len) {
     ChannelMicrophone *mic = (ChannelMicrophone *) channel;
     IHS_SessionFrame frame;
-    IHS_SessionChannelInitializeFrame(channel, &frame, IHS_SessionPacketTypeUnreliable, true, IHS_PACKET_ID_NEXT);
+    if (!IHS_SessionChannelInitializeFrame(channel, &frame, IHS_SessionPacketTypeUnreliable, true,
+                                           IHS_PACKET_ID_NEXT)) {
+        return false;
+    }
     IHS_MutexLock(mic->sendLock);
     uint16_t frameId = mic->nextFrameId++;
     IHS_MutexUnlock(mic->sendLock);
 
     // Body layout matches what ch_data.c:ReceivedFrame() expects on the inbound side:
     // type byte + 12-byte data-frame header + payload.
-    IHS_BufferAppendUInt8(&frame.body, k_EStreamDataPacket);
-    IHS_BufferAppendUInt16LE(&frame.body, frameId);
-    IHS_BufferAppendUInt32LE(&frame.body, 0); // frameTimestamp — Steam sends 0 for mic
-    IHS_BufferAppendUInt16LE(&frame.body, 0); // inputMark
-    IHS_BufferAppendUInt32LE(&frame.body, 0); // inputRecvTimestamp
-    IHS_BufferAppendMem(&frame.body, data, len);
+    bool built = IHS_BufferAppendUInt8(&frame.body, k_EStreamDataPacket) != 0 &&
+                 IHS_BufferAppendUInt16LE(&frame.body, frameId) != 0 &&
+                 IHS_BufferAppendUInt32LE(&frame.body, 0) != 0 && // frameTimestamp — Steam sends 0 for mic
+                 IHS_BufferAppendUInt16LE(&frame.body, 0) != 0 && // inputMark
+                 IHS_BufferAppendUInt32LE(&frame.body, 0) != 0 && // inputRecvTimestamp
+                 IHS_BufferAppendMem(&frame.body, data, len) == len;
+    if (!built) {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Microphone", "No room for %zu bytes, frame dropped", len);
+    }
 
     // Mic frames are unreliable: voice is time-sensitive and a retransmitted stale
     // frame is worse than a dropped fresh one. Matches Steam's IsReliableData defaulting
     // to false unless the negotiated config explicitly enables reliable data.
-    bool ret = IHS_SessionChannelQueueFrame(channel, &frame, false);
+    bool ret = built && IHS_SessionChannelQueueFrame(channel, &frame, false);
     IHS_BufferClear(&frame.body, true);
     return ret;
 }

@@ -189,6 +189,35 @@ static void TestSkipsRunOfMalformedHeads(void) {
 }
 
 /**
+ * A frame the frame buffer can't hold is dropped whole, and the frames behind it still come through. Run often enough
+ * for the dropped frames to cross the end of the window's array.
+ */
+static void TestTooLargeFrameDropped(void) {
+    IHS_SessionPacketsWindow *window = IHS_SessionPacketsWindowCreate(8);
+
+    IHS_SessionFrame frame;
+    memset(&frame, 0, sizeof(frame));
+    IHS_BufferInit(&frame.body, 8, 8);
+
+    uint16_t id = 0;
+    for (int i = 0; i < 16; i++) {
+        AddPacket(window, IHS_SessionPacketTypeUnreliable, 2, id++, "too ");
+        AddPacket(window, IHS_SessionPacketTypeUnreliableFrag, 0, id++, "large ");
+        AddPacket(window, IHS_SessionPacketTypeUnreliableFrag, 1, id++, "frame");
+        AddPacket(window, IHS_SessionPacketTypeUnreliable, 0, id++, "good");
+
+        assert(IHS_SessionPacketsWindowPoll(window, &frame));
+        assert(frame.body.size == 4);
+        assert(memcmp(IHS_BufferPointer(&frame.body), "good", 4) == 0);
+        IHS_SessionPacketsWindowReleaseFrame(&frame);
+        assert(IHS_SessionPacketsWindowSize(window) == 0);
+    }
+
+    IHS_BufferClear(&frame.body, true);
+    IHS_SessionPacketsWindowDestroy(window);
+}
+
+/**
  * Fragment a frame with the real send path, then reassemble it with the real receive path. The two
  * disagreed on what the head packet's fragmentId means: the sender advertised the total (plus one),
  * the receiver reads it as "packets that follow". Anything but a round trip lets that drift back in.
@@ -264,6 +293,7 @@ int main(void) {
     TestZeroCountDoesNotSpin();
     TestNegativeCountDoesNotCorrupt();
     TestSkipsRunOfMalformedHeads();
+    TestTooLargeFrameDropped();
     TestFragmentRoundTrip();
     printf("window tests OK\n");
     return 0;
