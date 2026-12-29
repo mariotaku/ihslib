@@ -42,6 +42,8 @@ typedef struct IHS_AuthorizationState {
     char deviceName[64];
     char pin[16];
     uint32_t requestId;
+    uint8_t pubKey[384];
+    size_t pubKeyLen;
     IHS_AuthorizationKeyExchange keyExchange;
     /**
      * The result is known, so it's too late to cancel. Guarded by the client's lock.
@@ -72,6 +74,13 @@ bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host
     strncpy(state->deviceName, client->base.deviceName, sizeof(state->deviceName) - 1);
     strncpy(state->pin, pin, sizeof(state->pin) - 1);
     state->requestId = IHS_CryptoRandomUInt32();
+    state->pubKeyLen = sizeof(state->pubKey);
+    if (!IHS_ClientAuthorizationPubKey(client, host->universe, state->pubKey, &state->pubKeyLen)) {
+        IHS_ClientLog(client, IHS_LogLevelWarn, "Client", "No public key for host %s: unknown universe %d",
+                      state->host.hostname, host->universe);
+        free(state);
+        return false;
+    }
     if (!IHS_AuthorizationKeyExchangeInit(&state->keyExchange, state->pin)) {
         IHS_AuthorizationKeyExchangeClear(&state->keyExchange);
         free(state);
@@ -186,9 +195,6 @@ static uint64_t AuthorizationRequestTimer(int runCount, void *data) {
     (void) runCount;
     IHS_AuthorizationState *state = data;
     IHS_Client *client = state->client;
-    uint8_t pubKey[384];
-    size_t pubKeyLen = sizeof(pubKey);
-    IHS_ClientAuthorizationPubKey(client, state->host.universe, pubKey, &pubKeyLen);
     ProtobufCBinaryData deviceToken = {.data = client->base.deviceToken, .len = sizeof(client->base.deviceToken)};
 
     /* Initialize and serialize ticket */
@@ -201,8 +207,8 @@ static uint64_t AuthorizationRequestTimer(int runCount, void *data) {
     /* RSA encrypt ticket data */
     uint8_t encryptedTicket[2048];
     ProtobufCBinaryData encryptedRequest = {.data = encryptedTicket, .len = sizeof(encryptedTicket)};
-    IHS_CryptoRSAEncrypt(serTicket, serTicketLen, pubKey, pubKeyLen, encryptedRequest.data,
-                         &encryptedRequest.len);
+    int encryptRet = IHS_CryptoRSAEncrypt(serTicket, serTicketLen, state->pubKey, state->pubKeyLen,
+                                          encryptedRequest.data, &encryptedRequest.len);
 
     uint8_t authKey[IHS_CRYPTO_X25519_KEY_SIZE];
     IHS_AuthorizationKeyExchangeMaskedKey(&state->keyExchange, authKey);
@@ -221,10 +227,15 @@ static uint64_t AuthorizationRequestTimer(int runCount, void *data) {
     // would keep asking for the PIN code.
     IHS_BaseLock(&client->base);
     bool over = client->authorizationRequest != state;
-    if (!over) {
+    if (!over && encryptRet == 0) {
         IHS_ClientSend(client, state->host.address, k_ERemoteDeviceAuthorizationRequest, (ProtobufCMessage *) &request);
     }
     IHS_BaseUnlock(&client->base);
+    if (!over && encryptRet != 0) {
+        // Like the official client, send nothing: the buffer still holds whatever was in that memory before.
+        IHS_ClientLog(client, IHS_LogLevelWarn, "Client", "Failed to encrypt the authorization request for host %s: %d",
+                      state->host.hostname, encryptRet);
+    }
     return over ? 0 : 1000;
 }
 
