@@ -190,6 +190,10 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
     if (ihsConf.enableHevc) {
         PROTOBUF_C_SET_VALUE(clientCaps, supports_video_hevc_obsolete, true);
     }
+    // Current Steam goes by this list and ignores the flag above. It offers H.264 alone, but streams HEVC if it's listed.
+    EStreamVideoCodec supportedVideoCodecs[] = {k_EStreamVideoCodecH264, k_EStreamVideoCodecHEVC};
+    clientCaps.n_supported_video_codecs = ihsConf.enableHevc ? 2 : 1;
+    clientCaps.supported_video_codecs = supportedVideoCodecs;
     PROTOBUF_C_SET_VALUE(clientCaps, form_factor, k_EStreamDeviceFormFactorTV);
 
     CNegotiationSetConfigMsg response = CNEGOTIATION_SET_CONFIG_MSG__INIT;
