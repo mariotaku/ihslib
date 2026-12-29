@@ -73,6 +73,12 @@ typedef struct IHS_SessionChannelDataClass {
 
 #define IHS_SESSION_DATA_FRAME_HEADER_SIZE 12
 
+/**
+ * Largest frame a data channel accepts, which bounds what a host can make us allocate. Applies to each piece the host
+ * sends and to the video frame assembled from them, because a keyframe can come as a single piece.
+ */
+#define IHS_SESSION_DATA_FRAME_MAX_SIZE (8 * 1024 * 1024)
+
 IHS_SessionChannel *IHS_SessionChannelDataCreate(const IHS_SessionChannelDataClass *cls, IHS_Session *session,
                                                  IHS_SessionChannelType type, IHS_SessionChannelId id,
                                                  const void *config);

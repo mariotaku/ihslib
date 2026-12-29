@@ -71,7 +71,7 @@ IHS_SessionChannel *IHS_SessionChannelDiscoveryCreate(IHS_Session *session) {
 
 void IHS_SessionChannelDiscoveryDisconnect(IHS_SessionChannel *channel) {
     DiscoveryChannel *discoveryCh = (DiscoveryChannel *) channel;
-    discoveryCh->disconnectTimerTask = IHS_TimerTaskStart(channel->session->timers, DisconnectTimerRun,
+    discoveryCh->disconnectTimerTask = IHS_TimerTaskStart(channel->session->base.timers, DisconnectTimerRun,
                                                           DisconnectTimerEnd, 0, channel);
 }
 
@@ -163,13 +163,16 @@ static void OnPingRequest(IHS_SessionChannel *channel, const IHS_SessionPacket *
     size_t msgSize = cdiscovery_ping_response__get_packed_size(&response);
 
     IHS_SessionPacket outPacket;
-    IHS_SessionChannelInitializePacket(channel, &outPacket, IHS_SessionPacketTypeUnconnected, true, 0);
-    IHS_BufferAppendUInt8(&outPacket.body, k_EStreamDiscoveryPingResponse);
-    IHS_BufferAppendUInt32LE(&outPacket.body, msgSize);
-    IHS_BufferAppendMessage(&outPacket.body, (const ProtobufCMessage *) &response);
-
-    IHS_SessionPacketPadTo(&outPacket, request->packet_size_requested);
-    IHS_SessionQueuePacket(channel->session, &outPacket, false);
+    if (IHS_SessionChannelInitializePacket(channel, &outPacket, IHS_SessionPacketTypeUnconnected, true, 0) &&
+        IHS_BufferAppendUInt8(&outPacket.body, k_EStreamDiscoveryPingResponse) != 0 &&
+        IHS_BufferAppendUInt32LE(&outPacket.body, msgSize) != 0 &&
+        IHS_BufferAppendMessage(&outPacket.body, (const ProtobufCMessage *) &response) == msgSize &&
+        IHS_SessionPacketPadTo(&outPacket, request->packet_size_requested)) {
+        IHS_SessionQueuePacket(channel->session, &outPacket, false);
+    } else {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Session", "Can't answer ping request for %u bytes",
+                       request->packet_size_requested);
+    }
     IHS_SessionPacketClear(&outPacket, true);
 }
 
@@ -179,9 +182,10 @@ static uint64_t DisconnectTimerRun(int runCount, void *context) {
         return 0;
     }
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeDisconnect, true, 0);
-    packet.header.retransmitCount = runCount;
-    IHS_SessionChannelQueuePacket(channel, &packet, false);
+    if (IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeDisconnect, true, 0)) {
+        packet.header.retransmitCount = runCount;
+        IHS_SessionChannelQueuePacket(channel, &packet, false);
+    }
     IHS_SessionPacketClear(&packet, true);
     return 100;
 }

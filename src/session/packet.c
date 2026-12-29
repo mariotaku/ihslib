@@ -30,6 +30,7 @@
 #include "endianness.h"
 #include "crc32c.h"
 #include "ihs_buffer.h"
+#include "ihs_udp.h"
 #include "ihs_buffer_ext.h"
 
 size_t IHS_SessionPacketHeaderParse(IHS_SessionPacketHeader *header, const uint8_t *src) {
@@ -65,17 +66,20 @@ void IHS_SessionPacketHeaderSerialize(const IHS_SessionPacketHeader *header, IHS
     IHS_BufferWriteMem(dest, 0, serialized, offset);
 }
 
-void IHS_SessionPacketBodyInitialize(IHS_Buffer *body, bool hasCrc) {
-    IHS_BufferInit(body, 2048, 2048);
+bool IHS_SessionPacketBodyInitialize(IHS_Buffer *body, bool hasCrc) {
+    IHS_BufferInit(body, 2048, IHS_UDP_MAX_PAYLOAD_SIZE);
 
     // Reserve space for serialized header
-    IHS_BufferFillMem(body, 0, 0, IHS_PACKET_HEADER_SIZE);
+    if (IHS_BufferFillMem(body, 0, 0, IHS_PACKET_HEADER_SIZE) == 0) {
+        return false;
+    }
     IHS_BufferOffsetBy(body, IHS_PACKET_HEADER_SIZE);
     assert(body->offset == IHS_PACKET_HEADER_SIZE);
-    if (hasCrc) {
-        IHS_BufferSetSuffixLength(body, 4);
-        assert(body->suffix == 4);
+    if (hasCrc && !IHS_BufferSetSuffixLength(body, 4)) {
+        IHS_BufferClear(body, true);
+        return false;
     }
+    return true;
 }
 
 IHS_SessionPacketReturn IHS_SessionPacketParse(IHS_SessionPacket *packet, IHS_Buffer *src) {
@@ -100,10 +104,12 @@ IHS_SessionPacketReturn IHS_SessionPacketParse(IHS_SessionPacket *packet, IHS_Bu
     return IHS_SessionPacketResultOK;
 }
 
-void IHS_SessionPacketPadTo(IHS_SessionPacket *packet, size_t padTo) {
+bool IHS_SessionPacketPadTo(IHS_SessionPacket *packet, size_t padTo) {
     size_t curSize = IHS_PACKET_HEADER_SIZE + packet->body.size;
-    if (padTo <= curSize) return;
-    IHS_BufferFillMem(&packet->body, packet->body.size, 0xFE, padTo - curSize);
+    if (padTo <= curSize) return true;
+    // The peer chooses padTo: refuse it here, before the size arithmetic can wrap around where size_t is 32 bits
+    if (padTo > IHS_UDP_MAX_PAYLOAD_SIZE) return false;
+    return IHS_BufferFillMem(&packet->body, packet->body.size, 0xFE, padTo - curSize) != 0;
 }
 
 void IHS_SessionPacketPopulateBuffer(IHS_SessionPacket *packet) {
