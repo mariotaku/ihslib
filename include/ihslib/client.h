@@ -200,10 +200,10 @@ bool IHS_ClientStreamingRequest(IHS_Client *client, const IHS_HostInfo *host, co
 /**
  * Cancel a streaming request started by IHS_ClientStreamingRequest.
  *
- * Stops the retry timer and tells the host to drop the request. No streaming callback is invoked -
- * the caller already knows the request is gone.
+ * Tells the host to drop the request. A new one can be started right away.
  *
  * @param client Client instance
- * @return true if a request was in progress and the cancellation was sent
+ * @return true if the request was cancelled. Neither the success nor the failed callback will be called for it.
+ * false if there was nothing to cancel: one of them has been called, or is being called on the client's thread.
  */
 bool IHS_ClientStreamingCancel(IHS_Client *client);

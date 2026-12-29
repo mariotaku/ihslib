@@ -57,8 +57,11 @@ struct IHS_Client {
     } privCallbacks;
     struct {
         IHS_TimerTask *authorization;
-        IHS_TimerTask *streaming;
     } taskHandles;
+    /**
+     * The streaming request in progress, NULL if there is none. Guarded by the lock of base.
+     */
+    struct IHS_StreamingState *streamingRequest;
 };
 
 #define IHS_ClientLog(client, level, tag, ...) IHS_BaseLog((IHS_Base*) (client), (level), (tag), __VA_ARGS__)
