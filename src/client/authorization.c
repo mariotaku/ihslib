@@ -66,7 +66,7 @@ bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host
         return false;
     }
     IHS_BaseLock(&client->base);
-    client->taskHandles.authorization = IHS_TimerTaskStart(client->timers, AuthorizationRequestTimer,
+    client->taskHandles.authorization = IHS_TimerTaskStart(client->base.timers, AuthorizationRequestTimer,
                                                            AuthorizationRequestCleanup, 0, state);
     IHS_BaseUnlock(&client->base);
     return true;
