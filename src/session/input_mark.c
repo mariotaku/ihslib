@@ -65,7 +65,7 @@ bool IHS_SessionInputMarkFinish(IHS_SessionInputMarks *marks, uint16_t mark, uin
         return false;
     }
     IHS_MutexLock(marks->lock);
-    const IHS_SessionInputMarkEntry *entry = &marks->ring[MarkIndex(mark)];
+    IHS_SessionInputMarkEntry *entry = &marks->ring[MarkIndex(mark)];
     // The 16-bit counter wraps onto a 1024-slot ring, so a slot is reused every 1024 marks. A
     // mismatch means this mark was evicted before the frame reflecting it came back.
     if (entry->mark != mark) {
@@ -77,6 +77,9 @@ bool IHS_SessionInputMarkFinish(IHS_SessionInputMarks *marks, uint16_t mark, uin
     marks->latest.roundTrip = now - entry->eventTimestamp;
     marks->latest.hostRecvTimestamp = hostRecvTimestamp;
     marks->hasLatest = true;
+    // The host repeats the last mark in every frame until the next input. Only the first of them measures anything, so
+    // the reference clears the mark here too.
+    entry->mark = 0;
     IHS_MutexUnlock(marks->lock);
     return true;
 }

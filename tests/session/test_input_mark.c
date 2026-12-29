@@ -110,6 +110,27 @@ static void TestRing(void) {
     IHS_SessionInputMarksDeinit(&marks);
 }
 
+/** Steam puts the last mark in every frame until the next input. Only the first of them measures the latency. */
+static void TestRepeatedMark(void) {
+    IHS_SessionInputMarks marks;
+    IHS_SessionInputMarksInit(&marks);
+    IHS_SessionInputLatency latency;
+
+    uint32_t now = 1000;
+    for (int input = 1; input <= 2; input++) {
+        uint16_t mark = IHS_SessionInputMarkNext(&marks, now);
+        now += 1500;
+        // The frame that shows the input, then 14 more: 250 ms at 60 fps
+        for (int frame = 0; frame < 15; frame++) {
+            assert(IHS_SessionInputMarkFinish(&marks, mark, 7777, now + frame * 1092) == (frame == 0));
+            assert(IHS_SessionInputMarksGetLatest(&marks, &latency));
+            assert(latency.inputMark == mark && latency.roundTrip == 1500);
+        }
+        now += 15 * 1092;
+    }
+    IHS_SessionInputMarksDeinit(&marks);
+}
+
 static void TestCounterWrapSkipsZero(void) {
     IHS_SessionInputMarks marks;
     IHS_SessionInputMarksInit(&marks);
@@ -198,6 +219,7 @@ static void TestWireShape(void) {
 int main(void) {
     IHS_Init();
     TestRing();
+    TestRepeatedMark();
     TestCounterWrapSkipsZero();
     TestWireShape();
     IHS_Quit();
