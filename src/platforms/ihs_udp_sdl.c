@@ -94,7 +94,10 @@ int IHS_UDPSocketReceive(IHS_UDPSocket *socket, IHS_UDPPacket *packet, int timeo
         return ret;
     }
     AddressFromSDL(&packet->address, &socket->packet->address);
-    IHS_BufferAppendMem(&packet->buffer, socket->packet->data, socket->packet->len);
+    if (IHS_BufferAppendMem(&packet->buffer, socket->packet->data, socket->packet->len) != socket->packet->len) {
+        // No room for it: drop the datagram
+        return 0;
+    }
     return ret;
 }
 

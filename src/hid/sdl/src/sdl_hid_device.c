@@ -140,6 +140,9 @@ static int DeviceRead(IHS_HIDDevice *device, IHS_Buffer *dest, size_t length, ui
     (void) device;
     (void) timeoutMs;
     uint8_t *pointer = IHS_BufferPointerForAppend(dest, length);
+    if (pointer == NULL) {
+        return -1;
+    }
     memset(pointer, 0, length);
     return (int) length;
 }

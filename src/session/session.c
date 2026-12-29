@@ -244,9 +244,12 @@ static void SessionInitialized(IHS_Base *base, void *context) {
 
     IHS_SessionChannel *discovery = IHS_SessionChannelFor(session, IHS_SessionChannelIdDiscovery);
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(discovery, &packet, IHS_SessionPacketTypeConnect, true, 0);
-    IHS_BufferAppendMem(&packet.body, body, sizeof(body));
-    IHS_SessionQueuePacket(session, &packet, true);
+    if (IHS_SessionChannelInitializePacket(discovery, &packet, IHS_SessionPacketTypeConnect, true, 0) &&
+        IHS_BufferAppendMem(&packet.body, body, sizeof(body)) == sizeof(body)) {
+        IHS_SessionQueuePacket(session, &packet, true);
+    } else {
+        IHS_SessionLog(session, IHS_LogLevelWarn, "Session", "No memory for connect packet");
+    }
     IHS_SessionPacketClear(&packet, true);
 }
 
