@@ -14,17 +14,9 @@
  * version 3 of the License, or (at your option) any later version.
  */
 
-/**
- * The size limits of outgoing messages: what is larger than the initial buffer goes out whole, and what is larger than
- * the maximum is not sent at all, without leaving a gap in the packet ids or the encryption sequence.
- */
-
-#include <assert.h>
-#include <string.h>
-#include <stdlib.h>
 /*
- * The picture size, frame rate and bitrate an application asks for must reach the host, and an application that asks
- * for nothing must get what it always got.
+ * The picture size, frame rate, bitrate and codecs an application asks for must reach the host, and an application that
+ * asks for nothing must get what it always got.
  */
 
 #include <assert.h>
@@ -52,7 +44,9 @@ static void OnConfiguring(IHS_Session *session, IHS_SessionConfig *config, void 
     (void) session;
     // Nothing is set yet, so an application only fills in what it wants to change
     assert(config->maxWidth == 0 && config->maxHeight == 0 && config->maxFramerate == 0 && config->maxBitrateKbps == 0);
+    assert(!config->enableHevc);
     const IHS_SessionConfig *wanted = context;
+    config->enableHevc = wanted->enableHevc;
     config->maxWidth = wanted->maxWidth;
     config->maxHeight = wanted->maxHeight;
     config->maxFramerate = wanted->maxFramerate;
@@ -122,6 +116,21 @@ static void AssertLimits(const IHS_SessionConfig *wanted, uint32_t width, uint32
     cnegotiation_set_config_msg__free_unpacked(answer, NULL);
 }
 
+/**
+ * Current Steam offers H.264 alone, whatever it can encode. It streams HEVC if the client enables it and has it in the
+ * list of codecs it supports, and doesn't look at supports_video_hevc_OBSOLETE any more.
+ */
+static void AssertCodecs(const IHS_SessionConfig *wanted, bool hevc) {
+    CNegotiationSetConfigMsg *answer = Negotiate(wanted);
+    const CStreamingClientCaps *caps = answer->streaming_client_caps;
+    assert(answer->config->selected_video_codec == k_EStreamVideoCodecH264);
+    assert(answer->streaming_client_config->enable_video_hevc == hevc && caps->supports_video_hevc_obsolete == hevc);
+    assert(caps->n_supported_video_codecs == (hevc ? 2 : 1));
+    assert(caps->supported_video_codecs[0] == k_EStreamVideoCodecH264);
+    assert(!hevc || caps->supported_video_codecs[1] == k_EStreamVideoCodecHEVC);
+    cnegotiation_set_config_msg__free_unpacked(answer, NULL);
+}
+
 int main(void) {
     IHS_Init();
     const IHS_SessionConfig untouched = {0};
@@ -143,6 +152,11 @@ int main(void) {
     };
     AssertLimits(&huge, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, 1, INT32_MAX / 3,
                  INT32_MAX / 3 * 3);
+
+    const IHS_SessionConfig hevc = {.enableHevc = true};
+    AssertCodecs(NULL, false);
+    AssertCodecs(&untouched, false);
+    AssertCodecs(&hevc, true);
     IHS_Quit();
     return 0;
 }

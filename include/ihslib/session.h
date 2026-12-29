@@ -42,6 +42,10 @@ typedef struct IHS_SessionInfo {
 
 typedef struct IHS_SessionConfig {
     bool enableAudio;
+    /**
+     * Whether the application can decode HEVC. The host then picks between HEVC and H.264, see
+     * IHS_StreamVideoConfig.codec for its choice.
+     */
     bool enableHevc;
     /**
      * Largest picture the host should stream, in pixels. Set both, or leave both 0 for 1920x1080.
