@@ -504,6 +504,54 @@ static void test_cancel_or_pairing_result(void) {
     close(host.fd);
 }
 
+/**
+ * The PIN and the secret key are encrypted with a public key that depends on the host's universe. Without one, nothing
+ * may be sent: it would be whatever was in that memory before.
+ */
+static void test_pairing_unknown_universe(int universe) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    info.universe = (IHS_SteamUniverse) universe;
+    assert(!IHS_ClientAuthorizationRequest(client, &info, "1234"));
+    assert(!IHS_ClientAuthorizationCancel(client));
+    // Requests go out on the timer's thread
+    struct timeval timeout = {.tv_usec = 200000};
+    assert(setsockopt(host.fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) == 0);
+    uint8_t byte;
+    assert(recv(host.fd, &byte, 1, 0) < 0);
+    assert(results.success == 0 && results.failed == 0);
+
+    ClientClose(client, &results);
+    close(host.fd);
+}
+
+/** All of Steam's public keys have 2048 bits, and so does what they encrypt. */
+static void test_pairing_known_universe(IHS_SteamUniverse universe) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    info.universe = universe;
+    assert(IHS_ClientAuthorizationRequest(client, &info, "1234"));
+    HostReceive(&host);
+    assert(host.type == k_ERemoteDeviceAuthorizationRequest);
+    CMsgRemoteDeviceAuthorizationRequest *request =
+            cmsg_remote_device_authorization_request__unpack(NULL, host.size, host.payload);
+    assert(request != NULL);
+    assert(request->encrypted_request.len == 256);
+    cmsg_remote_device_authorization_request__free_unpacked(request, NULL);
+    assert(IHS_ClientAuthorizationCancel(client));
+
+    ClientClose(client, &results);
+    close(host.fd);
+}
+
 static void test_discover_at(void) {
     Host host;
     IHS_HostInfo info;
@@ -549,6 +597,12 @@ int main(void) {
     test_pairing_refused(k_ERemoteDeviceAuthorizationDenied);
     test_pairing_refused(k_ERemoteDeviceAuthorizationCanceled);
     test_cancel_or_pairing_result();
+    test_pairing_unknown_universe(0);
+    test_pairing_unknown_universe(5);
+    test_pairing_known_universe(IHS_SteamUniversePublic);
+    test_pairing_known_universe(IHS_SteamUniverseBeta);
+    test_pairing_known_universe(IHS_SteamUniverseInternal);
+    test_pairing_known_universe(IHS_SteamUniverseDev);
     test_discover_at();
     IHS_Quit();
     printf("client request tests OK\n");

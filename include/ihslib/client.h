@@ -185,7 +185,8 @@ bool IHS_ClientDiscoverAt(IHS_Client *client, const IHS_IPAddress *ip);
  * @param client Client instance
  * @param host Host information
  * @param pin PIN code
- * @return false if another request is in progress
+ * @return false if another request is in progress, or if the host's universe is not one of IHS_SteamUniverse. Then
+ * there is no public key to encrypt the request with, and nothing is sent.
  */
 bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host, const char *pin);
 
