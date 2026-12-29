@@ -70,6 +70,11 @@ struct IHS_Base {
     IHS_Thread *worker;
     IHS_Mutex *lock;
     bool interrupted;
+    /**
+     * Timers belonging to this base. Serviced by the worker between receives — there is no timer
+     * thread — so every task callback runs on the worker thread.
+     */
+    IHS_Timer *timers;
 };
 
 #define IHS_UNUSED(x) (void) (x)
@@ -77,6 +82,13 @@ struct IHS_Base {
 void IHS_BaseInit(IHS_Base *base, const IHS_ClientConfig *config, IHS_BaseReceivedFunction recvCb, bool broadcast);
 
 void IHS_BaseSetLogFunction(IHS_Base *base, IHS_LogFunction *logFunction);
+
+/**
+ * Replace the 32 byte secret key, and the device token derived from it.
+ */
+void IHS_BaseSetSecretKey(IHS_Base *base, const uint8_t *secretKey);
+
+void IHS_BaseGetSecretKey(IHS_Base *base, uint8_t *secretKey);
 
 void IHS_BaseSetRunCallbacks(IHS_Base *base, const IHS_BaseRunCallbacks *callbacks, void *context);
 

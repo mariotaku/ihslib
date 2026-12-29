@@ -72,7 +72,7 @@ IHS_Session *IHS_SessionCreate(const IHS_ClientConfig *clientConfig, const IHS_S
     session->sendQueueMutex = IHS_MutexCreate();
     session->sendQueueCond = IHS_CondCreate();
     session->sendQueue = IHS_QueueCreate(sizeof(QueuedPacket));
-    session->timers = IHS_TimerCreate();
+    session->base.timers = IHS_TimerCreate();
     IHS_RetransmissionInit(&session->retransmission, session);
     session->hidManager = IHS_HIDManagerCreate();
     session->frameStats = IHS_FrameStatsAggregatorCreate();
@@ -118,7 +118,7 @@ void IHS_SessionDestroy(IHS_Session *session) {
     }
     IHS_HIDManagerDestroy(session->hidManager);
     IHS_FrameStatsAggregatorDestroy(session->frameStats);
-    IHS_TimerDestroy(session->timers);
+    IHS_TimerDestroy(session->base.timers);
     IHS_RetransmissionDeinit(&session->retransmission);
     IHS_CondDestroy(session->sendQueueCond);
     IHS_MutexDestroy(session->sendQueueMutex);
@@ -244,9 +244,12 @@ static void SessionInitialized(IHS_Base *base, void *context) {
 
     IHS_SessionChannel *discovery = IHS_SessionChannelFor(session, IHS_SessionChannelIdDiscovery);
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(discovery, &packet, IHS_SessionPacketTypeConnect, true, 0);
-    IHS_BufferAppendMem(&packet.body, body, sizeof(body));
-    IHS_SessionQueuePacket(session, &packet, true);
+    if (IHS_SessionChannelInitializePacket(discovery, &packet, IHS_SessionPacketTypeConnect, true, 0) &&
+        IHS_BufferAppendMem(&packet.body, body, sizeof(body)) == sizeof(body)) {
+        IHS_SessionQueuePacket(session, &packet, true);
+    } else {
+        IHS_SessionLog(session, IHS_LogLevelWarn, "Session", "No memory for connect packet");
+    }
     IHS_SessionPacketClear(&packet, true);
 }
 

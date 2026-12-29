@@ -4,12 +4,21 @@ ihs_add_test(packet_generation packet_generation.c)
 ihs_add_test(packet_timestamp test_packet_timestamp.c)
 ihs_add_test(ip_address test_ip_address.c)
 
+ihs_add_test(window test_window.c)
+target_link_libraries(ihstest_window PRIVATE ihs-test-session)
+
+ihs_add_test(message_limits test_message_limits.c)
+target_link_libraries(ihstest_message_limits PRIVATE ihs-test-session)
+
 ihs_add_test(timer test_timer.c)
 ihs_add_test(disconnect_destroy test_disconnect_destroy.c)
 target_link_libraries(ihstest_disconnect_destroy PRIVATE ihs-test-session)
 
 ihs_add_test(activity test_activity.c)
 target_link_libraries(ihstest_activity PRIVATE ihs-test-session)
+
+ihs_add_test(silent_host test_silent_host.c)
+target_link_libraries(ihstest_silent_host PRIVATE ihs-test-session)
 
 ihs_add_test(video_control test_video_control.c)
 target_link_libraries(ihstest_video_control PRIVATE ihs-test-session)

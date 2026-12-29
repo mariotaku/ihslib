@@ -56,7 +56,7 @@ typedef enum IHS_SessionFrameDecryptResult {
  * @param hasCrc If true, the suffix will be set to 4
  * @see IHS_SessionPacketBodyInitialize
  */
-void IHS_SessionFrameBodyInitialize(IHS_Buffer *body, bool hasCrc);
+bool IHS_SessionFrameBodyInitialize(IHS_Buffer *body, bool hasCrc);
 
 void IHS_SessionFrameClear(IHS_SessionFrame *frame, bool freeData);
 
