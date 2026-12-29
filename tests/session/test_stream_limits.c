@@ -97,7 +97,7 @@ static CNegotiationSetConfigMsg *Negotiate(const IHS_SessionConfig *wanted) {
     IHS_Buffer plain = IHS_BUFFER_INIT(64, 1024 * 1024);
     assert(IHS_SessionFrameDecrypt(session, &frame.body, &plain, 0, NULL) == IHS_SessionFrameDecryptOK);
     CNegotiationSetConfigMsg *answer = IHS_UNPACK_BUFFER(cnegotiation_set_config_msg__unpack, &plain);
-    assert(answer != NULL && answer->config->n_available_video_modes == 1);
+    assert(answer != NULL && answer->config->n_available_video_modes_obsolete == 1);
 
     IHS_BufferClear(&plain, true);
     IHS_BufferClear(&frame.body, true);
@@ -110,14 +110,14 @@ static CNegotiationSetConfigMsg *Negotiate(const IHS_SessionConfig *wanted) {
 static void AssertLimits(const IHS_SessionConfig *wanted, uint32_t width, uint32_t height, uint32_t limitX,
                          uint32_t limitY, uint32_t rate, uint32_t rateBase, int32_t bitrate, int32_t burst) {
     CNegotiationSetConfigMsg *answer = Negotiate(wanted);
-    const CStreamVideoMode *mode = answer->config->available_video_modes[0];
+    const CStreamVideoMode *mode = answer->config->available_video_modes_obsolete[0];
     const CStreamingClientConfig *config = answer->streaming_client_config;
     const CStreamingClientCaps *caps = answer->streaming_client_caps;
     assert(mode->width == width && mode->height == height);
     assert(mode->refresh_rate_numerator == rate && mode->refresh_rate_denominator == rateBase);
-    assert(config->maximum_resolution_x == limitX && config->maximum_resolution_y == limitY);
-    assert(config->maximum_framerate_numerator == rate && config->maximum_framerate_denominator == rateBase);
-    assert(config->maximum_bitrate_kbps == bitrate);
+    assert(config->desired_resolution_x == limitX && config->desired_resolution_y == limitY);
+    assert(config->desired_framerate_numerator == rate && config->desired_framerate_denominator == rateBase);
+    assert(config->desired_bitrate_kbps == bitrate);
     assert(caps->maximum_decode_bitrate_kbps == bitrate && caps->maximum_burst_bitrate_kbps == burst);
     cnegotiation_set_config_msg__free_unpacked(answer, NULL);
 }

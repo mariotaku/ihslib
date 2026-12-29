@@ -140,16 +140,16 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
     PROTOBUF_C_SET_VALUE(availableVideoMode, refresh_rate_denominator, framerateDenominator);
 
     CStreamVideoMode *availableVideoModes[] = {&availableVideoMode};
-    config.n_available_video_modes = 1;
-    config.available_video_modes = availableVideoModes;
+    config.n_available_video_modes_obsolete = 1;
+    config.available_video_modes_obsolete = availableVideoModes;
 
     PROTOBUF_C_SET_VALUE(config, enable_remote_hid, 0);
 
     CStreamingClientConfig clientConfig = CSTREAMING_CLIENT_CONFIG__INIT;
 
     // Current Steam takes the picture size from here alone. 0 leaves it at 1920x1080, whatever the video mode above says.
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_resolution_x, sized ? width : 0);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_resolution_y, sized ? height : 0);
+    PROTOBUF_C_SET_VALUE(clientConfig, desired_resolution_x, sized ? width : 0);
+    PROTOBUF_C_SET_VALUE(clientConfig, desired_resolution_y, sized ? height : 0);
     PROTOBUF_C_SET_VALUE(clientConfig, enable_hardware_decoding, true);
     PROTOBUF_C_SET_VALUE(clientConfig, enable_performance_overlay, true);
     if (ihsConf.enableAudio) {
@@ -165,10 +165,10 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
         PROTOBUF_C_SET_VALUE(clientConfig, enable_microphone_streaming, true);
     }
     PROTOBUF_C_SET_VALUE(clientConfig, enable_video_streaming, true);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_framerate_numerator, framerateNumerator);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_framerate_denominator, framerateDenominator);
+    PROTOBUF_C_SET_VALUE(clientConfig, desired_framerate_numerator, framerateNumerator);
+    PROTOBUF_C_SET_VALUE(clientConfig, desired_framerate_denominator, framerateDenominator);
     PROTOBUF_C_SET_VALUE(clientConfig, quality, k_EStreamQualityBalanced);
-    PROTOBUF_C_SET_VALUE(clientConfig, maximum_bitrate_kbps, bitrateKbps);
+    PROTOBUF_C_SET_VALUE(clientConfig, desired_bitrate_kbps, bitrateKbps);
     if (ihsConf.enableHevc) {
         PROTOBUF_C_SET_VALUE(clientConfig, enable_video_hevc, true);
     }
@@ -188,7 +188,7 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
     PROTOBUF_C_SET_VALUE(clientCaps, maximum_decode_bitrate_kbps, bitrateKbps);
     PROTOBUF_C_SET_VALUE(clientCaps, maximum_burst_bitrate_kbps, bitrateKbps * 3);
     if (ihsConf.enableHevc) {
-        PROTOBUF_C_SET_VALUE(clientCaps, supports_video_hevc, true);
+        PROTOBUF_C_SET_VALUE(clientCaps, supports_video_hevc_obsolete, true);
     }
     PROTOBUF_C_SET_VALUE(clientCaps, form_factor, k_EStreamDeviceFormFactorTV);
 
