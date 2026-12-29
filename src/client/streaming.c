@@ -35,17 +35,21 @@ typedef struct IHS_StreamingState {
     uint32_t requestId;
     ERemoteClientBroadcastMsg lastMsgType;
     uint64_t lastMsgTime;
+    /**
+     * The result is known, so it's too late to cancel. Guarded by the client's lock.
+     */
+    bool finished;
 } IHS_StreamingState;
 
 static uint64_t StreamingRequestTimer(int runCount, void *context);
 
 static void StreamingRequestCleanup(void *context);
 
+static void StreamingRequestRelease(const IHS_StreamingState *state);
+
+static bool StreamingRequestFinish(IHS_StreamingState *state);
+
 bool IHS_ClientStreamingRequest(IHS_Client *client, const IHS_HostInfo *host, const IHS_StreamingRequest *request) {
-    if (client->taskHandles.streaming) {
-        return false;
-    }
-    IHS_ClientLog(client, IHS_LogLevelInfo, "Client", "Begin sending streaming request to host %s", host->hostname);
     IHS_StreamingState *state = malloc(sizeof(IHS_StreamingState));
     state->client = client;
     state->host = *host;
@@ -53,19 +57,51 @@ bool IHS_ClientStreamingRequest(IHS_Client *client, const IHS_HostInfo *host, co
     state->requestId = IHS_CryptoRandomUInt32();
     state->lastMsgType = k_ERemoteClientBroadcastMsgDiscovery;
     state->lastMsgTime = IHS_TimerNow();
+    state->finished = false;
     IHS_BaseLock(&client->base);
-    client->taskHandles.streaming = IHS_TimerTaskStart(client->base.timers, StreamingRequestTimer, StreamingRequestCleanup,
-                                                       0, state);
+    if (client->streamingRequest != NULL) {
+        IHS_BaseUnlock(&client->base);
+        free(state);
+        return false;
+    }
+    client->streamingRequest = state;
     IHS_BaseUnlock(&client->base);
+    IHS_ClientLog(client, IHS_LogLevelInfo, "Client", "Begin sending streaming request to host %s", host->hostname);
+    // Not with the client's lock held: the timer holds its own lock while it runs a task, and the task needs the
+    // client's. Taking them the other way around here would freeze both threads.
+    IHS_TimerTaskStart(client->base.timers, StreamingRequestTimer, StreamingRequestCleanup, 0, state);
+    return true;
+}
+
+bool IHS_ClientStreamingCancel(IHS_Client *client) {
+    IHS_BaseLock(&client->base);
+    // As long as it's set here, the cleanup hasn't freed it: that needs this lock first.
+    const IHS_StreamingState *state = client->streamingRequest;
+    if (state == NULL || state->finished) {
+        IHS_BaseUnlock(&client->base);
+        return false;
+    }
+    const IHS_HostInfo host = state->host;
+    const uint32_t requestId = state->requestId;
+    // Now replies from the host are ignored, and a new request can start. The timer frees the state on its next run.
+    client->streamingRequest = NULL;
+    IHS_BaseUnlock(&client->base);
+
+    IHS_ClientLog(client, IHS_LogLevelInfo, "Client", "Cancel streaming request to host %s", host.hostname);
+    CMsgRemoteDeviceStreamingCancelRequest request = CMSG_REMOTE_DEVICE_STREAMING_CANCEL_REQUEST__INIT;
+    request.request_id = requestId;
+    IHS_ClientSend(client, host.address, k_ERemoteDeviceStreamingCancelRequest, (ProtobufCMessage *) &request);
     return true;
 }
 
 void IHS_ClientStreamingCallback(IHS_Client *client, const IHS_SocketAddress *address,
                                  CMsgRemoteClientBroadcastHeader *header, ProtobufCMessage *message) {
     IHS_UNUSED(address);
-    IHS_TimerTask *timer = client->taskHandles.streaming;
-    if (!timer) return;
-    IHS_StreamingState *state = IHS_TimerTaskGetContext(timer);
+    // The state can only be freed on this thread, so it stays valid if the request is cancelled meanwhile.
+    IHS_BaseLock(&client->base);
+    IHS_StreamingState *state = client->streamingRequest;
+    IHS_BaseUnlock(&client->base);
+    if (state == NULL) return;
     state->lastMsgType = header->msg_type;
     state->lastMsgTime = IHS_TimerNow();
     switch (header->msg_type) {
@@ -101,6 +137,8 @@ void IHS_ClientStreamingCallback(IHS_Client *client, const IHS_SocketAddress *ad
         case k_ERemoteDeviceStreamingResponse: {
             CMsgRemoteDeviceStreamingResponse *response = (CMsgRemoteDeviceStreamingResponse *) message;
             if (response->request_id != state->requestId) return;
+            // Cancelled by the application just now
+            if (response->result != k_ERemoteDeviceStreamingInProgress && !StreamingRequestFinish(state)) return;
             switch (response->result) {
                 case k_ERemoteDeviceStreamingInProgress:
                     IHS_ClientLog(client, IHS_LogLevelDebug, "Client", "Streaming request in progress: host %s",
@@ -143,7 +181,8 @@ void IHS_ClientStreamingCallback(IHS_Client *client, const IHS_SocketAddress *ad
                     }
                     break;
             }
-            IHS_TimerTaskStop(timer);
+            // The application knows the result, so it can start a new request. The timer frees the state on its next run.
+            StreamingRequestRelease(state);
             break;
         }
         default:
@@ -155,7 +194,16 @@ static uint64_t StreamingRequestTimer(int runCount, void *context) {
     (void) runCount;
     IHS_StreamingState *state = context;
     IHS_Client *client = state->client;
+    IHS_BaseLock(&client->base);
+    bool over = client->streamingRequest != state;
+    IHS_BaseUnlock(&client->base);
+    if (over) {
+        return 0;
+    }
     if ((IHS_TimerNow() - state->lastMsgTime) > 15000) {
+        if (!StreamingRequestFinish(state)) {
+            return 0;
+        }
         IHS_ClientLog(client, IHS_LogLevelWarn, "Client", "Streaming request timed out: host %s",
                       state->host.hostname);
         if (client->callbacks.streaming && client->callbacks.streaming->failed) {
@@ -220,10 +268,33 @@ static uint64_t StreamingRequestTimer(int runCount, void *context) {
 }
 
 static void StreamingRequestCleanup(void *context) {
-    IHS_StreamingState *state = context;
+    StreamingRequestRelease(context);
+    free(context);
+}
+
+/**
+ * Make room for the next request, unless that has already happened.
+ */
+static void StreamingRequestRelease(const IHS_StreamingState *state) {
     IHS_Client *client = state->client;
     IHS_BaseLock(&client->base);
-    client->taskHandles.streaming = NULL;
+    if (client->streamingRequest == state) {
+        client->streamingRequest = NULL;
+    }
     IHS_BaseUnlock(&client->base);
-    free(context);
+}
+
+/**
+ * To be called before telling the application about the result. After this, the request can't be cancelled anymore.
+ * @return false if it was cancelled already, then the application must not hear about it
+ */
+static bool StreamingRequestFinish(IHS_StreamingState *state) {
+    IHS_Client *client = state->client;
+    IHS_BaseLock(&client->base);
+    bool current = client->streamingRequest == state;
+    if (current) {
+        state->finished = true;
+    }
+    IHS_BaseUnlock(&client->base);
+    return current;
 }
