@@ -41,6 +41,13 @@ IHS_SessionPacketsWindow *IHS_SessionPacketsWindowCreate(uint16_t capacity);
 
 void IHS_SessionPacketsWindowDestroy(IHS_SessionPacketsWindow *window);
 
+/**
+ * Add a packet. Its body is taken over, unless the packet is a duplicate or doesn't fit.
+ *
+ * An unreliable packet that doesn't fit replaces everything in the window, because the packets it would have to wait
+ * for never come.
+ * @return \p false if a reliable packet doesn't fit, or an unreliable one replaced the others
+ */
 bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet);
 
 bool IHS_SessionPacketsWindowPoll(IHS_SessionPacketsWindow *window, IHS_SessionFrame *frame);
