@@ -61,8 +61,7 @@ static void test_start_pairing_while_busy(void) {
     IHS_HostInfo host = {.hostname = "nobody", .address.port = 9, .universe = IHS_SteamUniversePublic};
     assert(IHS_IPAddressFromString(&host.address.ip, "127.0.0.1"));
     for (int i = 0; i < 20; i++) {
-        // Refused until the timer has cleaned up after the last one
-        while (!IHS_ClientAuthorizationRequest(client, &host, "1234")) usleep(100);
+        assert(IHS_ClientAuthorizationRequest(client, &host, "1234"));
         assert(!IHS_ClientAuthorizationRequest(client, &host, "1234"));
         usleep(i * 100);
         assert(IHS_ClientAuthorizationCancel(client));

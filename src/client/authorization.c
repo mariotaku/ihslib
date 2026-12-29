@@ -31,6 +31,11 @@
 #include <string.h>
 #include <stdlib.h>
 
+/**
+ * How long the host has to answer a cancellation, in milliseconds. Steam takes less than 50 on a good connection.
+ */
+#define AUTHORIZATION_CANCEL_TIMEOUT 1000
+
 typedef struct IHS_AuthorizationState {
     IHS_Client *client;
     IHS_HostInfo host;
@@ -38,13 +43,21 @@ typedef struct IHS_AuthorizationState {
     char pin[16];
     uint32_t requestId;
     IHS_AuthorizationKeyExchange keyExchange;
+    /**
+     * The result is known, so it's too late to cancel. Guarded by the client's lock.
+     */
+    bool finished;
 } IHS_AuthorizationState;
 
 static uint64_t AuthorizationRequestTimer(int runCount, void *data);
 
 static void AuthorizationRequestCleanup(void *data);
 
-static IHS_TimerTask *AuthorizationTask(IHS_Client *client);
+static void AuthorizationRequestRelease(const IHS_AuthorizationState *state);
+
+static bool AuthorizationRequestFinish(IHS_AuthorizationState *state);
+
+static bool AuthorizationIsForCancelled(IHS_Client *client, const CMsgRemoteDeviceAuthorizationResponse *resp);
 
 static void AuthorizationConfigureTicket(IHS_Client *client, IHS_AuthorizationState *state,
                                          CMsgRemoteDeviceAuthorizationRequest__CKeyEscrowTicket *ticket);
@@ -53,9 +66,6 @@ static void AuthorizationKeyExchange(IHS_Client *client, IHS_AuthorizationState 
                                      const CMsgRemoteDeviceAuthorizationResponse *resp);
 
 bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host, const char *pin) {
-    if (AuthorizationTask(client) != NULL) {
-        return false;
-    }
     IHS_AuthorizationState *state = calloc(1, sizeof(IHS_AuthorizationState));
     state->client = client;
     state->host = *host;
@@ -67,28 +77,36 @@ bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host
         free(state);
         return false;
     }
-    // Without the client's lock, see IHS_TimerTaskStart. The task only ends once it's stopped, and nothing can stop it
-    // before it's set below. If the host answers even before that, it gets the request again a second later.
-    IHS_TimerTask *task = IHS_TimerTaskStart(client->base.timers, AuthorizationRequestTimer,
-                                             AuthorizationRequestCleanup, 0, state);
     IHS_BaseLock(&client->base);
-    client->taskHandles.authorization = task;
+    if (client->authorizationRequest != NULL) {
+        IHS_BaseUnlock(&client->base);
+        IHS_AuthorizationKeyExchangeClear(&state->keyExchange);
+        free(state);
+        return false;
+    }
+    client->authorizationRequest = state;
     IHS_BaseUnlock(&client->base);
+    // Without the client's lock, see IHS_TimerTaskStart
+    IHS_TimerTaskStart(client->base.timers, AuthorizationRequestTimer, AuthorizationRequestCleanup, 0, state);
     return true;
 }
 
 bool IHS_ClientAuthorizationCancel(IHS_Client *client) {
-    IHS_TimerTask *task = AuthorizationTask(client);
-    if (task == NULL) {
+    IHS_BaseLock(&client->base);
+    // As long as it's set here, the cleanup hasn't freed it: that needs this lock first.
+    const IHS_AuthorizationState *state = client->authorizationRequest;
+    if (state == NULL || state->finished) {
+        IHS_BaseUnlock(&client->base);
         return false;
     }
-    IHS_AuthorizationState *state = IHS_TimerTaskGetContext(task);
+    const IHS_SocketAddress address = state->host.address;
+    // Now a new request can start. The timer frees the state on its next run.
+    client->authorizationRequest = NULL;
+    client->authorizationCancels++;
+    client->authorizationCancelTime = IHS_TimerNow();
+    IHS_BaseUnlock(&client->base);
 
     CMsgRemoteDeviceAuthorizationCancelRequest request = CMSG_REMOTE_DEVICE_AUTHORIZATION_CANCEL_REQUEST__INIT;
-    IHS_SocketAddress address = state->host.address;
-
-    IHS_TimerTaskStop(task);
-
     IHS_ClientSend(client, address, k_ERemoteDeviceAuthorizationCancelRequest, (ProtobufCMessage *) &request);
     return true;
 }
@@ -96,19 +114,23 @@ bool IHS_ClientAuthorizationCancel(IHS_Client *client) {
 void IHS_ClientAuthorizationCallback(IHS_Client *client, const IHS_SocketAddress *address,
                                      CMsgRemoteClientBroadcastHeader *header, ProtobufCMessage *message) {
     IHS_UNUSED(address);
-    IHS_TimerTask *task = AuthorizationTask(client);
-    if (!task) return;
-    if (header->msg_type != k_ERemoteDeviceAuthorizationResponse) {
+    if (header->msg_type != k_ERemoteDeviceAuthorizationResponse || message == NULL) {
         return;
     }
-    IHS_AuthorizationState *state = IHS_TimerTaskGetContext(task);
-    CMsgRemoteDeviceAuthorizationResponse *resp = (CMsgRemoteDeviceAuthorizationResponse *) message;
-    if (resp == NULL) return;
+    const CMsgRemoteDeviceAuthorizationResponse *resp = (CMsgRemoteDeviceAuthorizationResponse *) message;
+    // The state can only be freed on this thread, so it stays valid if the request is cancelled meanwhile.
+    IHS_BaseLock(&client->base);
+    IHS_AuthorizationState *state = AuthorizationIsForCancelled(client, resp) ? NULL : client->authorizationRequest;
+    IHS_BaseUnlock(&client->base);
+    if (state == NULL) return;
+    bool inProgress = !resp->has_auth_key && resp->result == k_ERemoteDeviceAuthorizationInProgress;
+    // Cancelled by the application just now
+    if (!inProgress && !AuthorizationRequestFinish(state)) return;
     if (resp->has_auth_key) {
         // Like the official client, a response carrying the host's half of the key exchange is handled as such,
         // whatever its result says.
         AuthorizationKeyExchange(client, state, resp);
-        IHS_TimerTaskStop(task);
+        AuthorizationRequestRelease(state);
         return;
     }
     switch (resp->result) {
@@ -130,7 +152,8 @@ void IHS_ClientAuthorizationCallback(IHS_Client *client, const IHS_SocketAddress
             }
             break;
     }
-    IHS_TimerTaskStop(task);
+    // The application knows the result, so it can start a new request. The timer frees the state on its next run.
+    AuthorizationRequestRelease(state);
 }
 
 
@@ -194,9 +217,15 @@ static uint64_t AuthorizationRequestTimer(int runCount, void *data) {
     request.has_request_id = true;
     request.request_id = state->requestId;
 
-    IHS_SocketAddress address = state->host.address;
-    IHS_ClientSend(client, address, k_ERemoteDeviceAuthorizationRequest, (ProtobufCMessage *) &request);
-    return 1000;
+    // Check and send with the lock held. Otherwise the request could arrive after its own cancellation, and the host
+    // would keep asking for the PIN code.
+    IHS_BaseLock(&client->base);
+    bool over = client->authorizationRequest != state;
+    if (!over) {
+        IHS_ClientSend(client, state->host.address, k_ERemoteDeviceAuthorizationRequest, (ProtobufCMessage *) &request);
+    }
+    IHS_BaseUnlock(&client->base);
+    return over ? 0 : 1000;
 }
 
 static void AuthorizationConfigureTicket(IHS_Client *client, IHS_AuthorizationState *state,
@@ -249,19 +278,57 @@ static void AuthorizationKeyExchange(IHS_Client *client, IHS_AuthorizationState 
     }
 }
 
-static IHS_TimerTask *AuthorizationTask(IHS_Client *client) {
-    IHS_BaseLock(&client->base);
-    IHS_TimerTask *task = client->taskHandles.authorization;
-    IHS_BaseUnlock(&client->base);
-    return task;
-}
-
 static void AuthorizationRequestCleanup(void *data) {
     IHS_AuthorizationState *state = data;
+    AuthorizationRequestRelease(state);
+    IHS_AuthorizationKeyExchangeClear(&state->keyExchange);
+    free(state);
+}
+
+/**
+ * Make room for the next request, unless that has already happened.
+ */
+static void AuthorizationRequestRelease(const IHS_AuthorizationState *state) {
     IHS_Client *client = state->client;
     IHS_BaseLock(&client->base);
-    client->taskHandles.authorization = NULL;
+    if (client->authorizationRequest == state) {
+        client->authorizationRequest = NULL;
+    }
     IHS_BaseUnlock(&client->base);
-    IHS_AuthorizationKeyExchangeClear(&state->keyExchange);
-    free(data);
+}
+
+/**
+ * To be called before telling the application about the result. After this, the request can't be cancelled anymore.
+ * @return false if it was cancelled already, then the application must not hear about it
+ */
+static bool AuthorizationRequestFinish(IHS_AuthorizationState *state) {
+    IHS_Client *client = state->client;
+    IHS_BaseLock(&client->base);
+    bool current = client->authorizationRequest == state;
+    if (current) {
+        state->finished = true;
+    }
+    IHS_BaseUnlock(&client->base);
+    return current;
+}
+
+/**
+ * The host's answers don't say which request they are for. It answers each cancellation with Canceled, so everything
+ * up to that is still for the cancelled request. If that answer got lost, nothing else does: the host answers the
+ * current request again when the timer repeats it.
+ *
+ * To be called with the client's lock held.
+ */
+static bool AuthorizationIsForCancelled(IHS_Client *client, const CMsgRemoteDeviceAuthorizationResponse *resp) {
+    if (client->authorizationCancels == 0) {
+        return false;
+    }
+    if (IHS_TimerNow() - client->authorizationCancelTime > AUTHORIZATION_CANCEL_TIMEOUT) {
+        client->authorizationCancels = 0;
+        return false;
+    }
+    if (!resp->has_auth_key && resp->result == k_ERemoteDeviceAuthorizationCanceled) {
+        client->authorizationCancels--;
+    }
+    return true;
 }

@@ -185,9 +185,19 @@ bool IHS_ClientDiscoverAt(IHS_Client *client, const IHS_IPAddress *ip);
  * @param client Client instance
  * @param host Host information
  * @param pin PIN code
+ * @return false if another request is in progress
  */
 bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host, const char *pin);
 
+/**
+ * Cancel a request started by IHS_ClientAuthorizationRequest.
+ *
+ * Tells the host to stop asking for the PIN code. A new request can be started right away.
+ *
+ * @param client Client instance
+ * @return true if the request was cancelled. Neither the success nor the failed callback will be called for it.
+ * false if there was nothing to cancel: one of them has been called, or is being called on the client's thread.
+ */
 bool IHS_ClientAuthorizationCancel(IHS_Client *client);
 
 
