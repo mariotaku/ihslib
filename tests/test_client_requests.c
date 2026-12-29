@@ -49,7 +49,8 @@ typedef struct Host {
 typedef struct Results {
     IHS_Mutex *lock;
     int discovered, success, failed;
-    IHS_StreamingResult lastFailure;
+    /* IHS_StreamingResult or IHS_AuthorizationResult */
+    int lastFailure;
 } Results;
 
 /** @return false if something else, such as Steam, uses the port */
@@ -72,6 +73,7 @@ static bool HostOpen(Host *host, uint16_t port, IHS_HostInfo *info) {
     strcpy(info->hostname, "fake host");
     assert(IHS_IPAddressFromString(&info->address.ip, "127.0.0.1"));
     info->address.port = ntohs(address.sin_port);
+    info->universe = IHS_SteamUniversePublic;
     return true;
 }
 
@@ -89,6 +91,7 @@ static void HostReceive(Host *host) {
     assert(header != NULL);
     host->type = header->msg_type;
     cmsg_remote_client_broadcast_header__free_unpacked(header, NULL);
+    assert(payloadSize <= sizeof(host->payload));
     host->size = payloadSize;
     memcpy(host->payload, &data[16 + headerSize], payloadSize);
 }
@@ -150,6 +153,54 @@ static void HostSendResult(Host *host, uint32_t requestId, ERemoteDeviceStreamin
     HostSend(host, k_ERemoteDeviceStreamingResponse, (const ProtobufCMessage *) &response);
 }
 
+/** @return the auth_key of the request */
+static ProtobufCBinaryData HostReceivePairingRequest(Host *host) {
+    static uint8_t authKey[IHS_CRYPTO_X25519_KEY_SIZE];
+    // Requests are repeated every second, and nobody waits for the cancellations here
+    do {
+        HostReceive(host);
+    } while (host->type != k_ERemoteDeviceAuthorizationRequest);
+    CMsgRemoteDeviceAuthorizationRequest *request =
+            cmsg_remote_device_authorization_request__unpack(NULL, host->size, host->payload);
+    assert(request != NULL);
+    assert(request->has_auth_key && request->auth_key.len == sizeof(authKey));
+    memcpy(authKey, request->auth_key.data, sizeof(authKey));
+    cmsg_remote_device_authorization_request__free_unpacked(request, NULL);
+    return (ProtobufCBinaryData) {.data = authKey, .len = sizeof(authKey)};
+}
+
+static void HostSendPairingResult(Host *host, ERemoteDeviceAuthorizationResult result) {
+    CMsgRemoteDeviceAuthorizationResponse response = CMSG_REMOTE_DEVICE_AUTHORIZATION_RESPONSE__INIT;
+    response.result = result;
+    HostSend(host, k_ERemoteDeviceAuthorizationResponse, (const ProtobufCMessage *) &response);
+}
+
+/** What the host does when somebody enters the PIN there: it adds its half of the key exchange. */
+static void HostSendPaired(Host *host, ProtobufCBinaryData deviceAuthKey, const char *pin) {
+    uint8_t pinHash[IHS_CRYPTO_SHA256_SIZE], privateKey[IHS_CRYPTO_X25519_KEY_SIZE];
+    uint8_t deviceKey[IHS_CRYPTO_X25519_KEY_SIZE], authKey[IHS_CRYPTO_X25519_KEY_SIZE];
+    uint8_t secret[IHS_CRYPTO_SHA256_SIZE], deviceId[8], token[64];
+    size_t tokenLen = sizeof(token);
+    assert(IHS_CryptoSHA256((const uint8_t *) pin, strlen(pin), pinHash) == 0);
+    assert(IHS_CryptoRandomBytes(privateKey, sizeof(privateKey)) == 0);
+    assert(IHS_CryptoX25519PublicKey(privateKey, authKey) == 0);
+    for (size_t i = 0; i < sizeof(authKey); i++) {
+        deviceKey[i] = deviceAuthKey.data[i] ^ pinHash[i];
+        authKey[i] ^= pinHash[i];
+    }
+    assert(IHS_CryptoKeyExchange(privateKey, deviceKey, secret) == 0);
+    IHS_WriteUInt64LE(deviceId, config.deviceId);
+    assert(IHS_CryptoSymmetricEncrypt(deviceId, sizeof(deviceId), secret, sizeof(secret), token, &tokenLen) == 0);
+
+    CMsgRemoteDeviceAuthorizationResponse response = CMSG_REMOTE_DEVICE_AUTHORIZATION_RESPONSE__INIT;
+    response.result = k_ERemoteDeviceAuthorizationSuccess;
+    response.has_auth_key = 1;
+    response.auth_key = (ProtobufCBinaryData) {.data = authKey, .len = sizeof(authKey)};
+    response.has_device_token = 1;
+    response.device_token = (ProtobufCBinaryData) {.data = token, .len = tokenLen};
+    HostSend(host, k_ERemoteDeviceAuthorizationResponse, (const ProtobufCMessage *) &response);
+}
+
 static void OnDiscovered(IHS_Client *client, const IHS_HostInfo *info, void *context) {
     (void) client;
     Results *results = context;
@@ -182,6 +233,16 @@ static void OnFailed(IHS_Client *client, const IHS_HostInfo *host, IHS_Streaming
     IHS_MutexUnlock(results->lock);
 }
 
+static void OnPaired(IHS_Client *client, const IHS_HostInfo *host, uint64_t steamId, void *context) {
+    (void) steamId;
+    OnSuccess(client, host, NULL, NULL, 0, context);
+}
+
+static void OnPairingFailed(IHS_Client *client, const IHS_HostInfo *host, IHS_AuthorizationResult result,
+                            void *context) {
+    OnFailed(client, host, (IHS_StreamingResult) result, context);
+}
+
 /** Wait until one of the counters has a value, and return a copy of the results. */
 static Results WaitFor(Results *results, const int *counter, int value) {
     while (true) {
@@ -196,6 +257,7 @@ static Results WaitFor(Results *results, const int *counter, int value) {
 
 static const IHS_ClientDiscoveryCallbacks discoveryCallbacks = {.discovered = OnDiscovered};
 static const IHS_ClientStreamingCallbacks streamingCallbacks = {.success = OnSuccess, .failed = OnFailed};
+static const IHS_ClientAuthorizationCallbacks pairingCallbacks = {.success = OnPaired, .failed = OnPairingFailed};
 
 static IHS_Client *ClientOpen(Results *results) {
     memset(results, 0, sizeof(*results));
@@ -203,6 +265,7 @@ static IHS_Client *ClientOpen(Results *results) {
     IHS_Client *client = IHS_ClientCreate(&config);
     IHS_ClientSetDiscoveryCallbacks(client, &discoveryCallbacks, results);
     IHS_ClientSetStreamingCallbacks(client, &streamingCallbacks, results);
+    IHS_ClientSetAuthorizationCallbacks(client, &pairingCallbacks, results);
     return client;
 }
 
@@ -306,6 +369,141 @@ static void test_cancel_or_result(void) {
     close(host.fd);
 }
 
+/**
+ * Steam answers every cancelled pairing request with Canceled, a few milliseconds later and without saying which
+ * request it means. The application must not hear about it, and it must not end the next request.
+ */
+static void test_cancelled_pairing_stays_quiet(int cancelled) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    assert(!IHS_ClientAuthorizationCancel(client));
+    for (int i = 0; i < cancelled; i++) {
+        assert(IHS_ClientAuthorizationRequest(client, &info, "1234"));
+        assert(!IHS_ClientAuthorizationRequest(client, &info, "1234"));
+        HostReceivePairingRequest(&host);
+        assert(IHS_ClientAuthorizationCancel(client));
+        assert(!IHS_ClientAuthorizationCancel(client));
+    }
+    assert(IHS_ClientAuthorizationRequest(client, &info, "5678"));
+    ProtobufCBinaryData authKey = HostReceivePairingRequest(&host);
+    for (int i = 0; i < cancelled; i++) {
+        HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationInProgress);
+        HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationCanceled);
+    }
+    HostSendPaired(&host, authKey, "5678");
+
+    Results now = WaitFor(&results, &results.success, 1);
+    assert(now.success == 1 && now.failed == 0);
+    // Its result is known, so there is nothing left to cancel
+    assert(!IHS_ClientAuthorizationCancel(client));
+
+    ClientClose(client, &results);
+    close(host.fd);
+}
+
+/** Somebody enters the PIN of a request that is being cancelled. That's no answer to the next one either. */
+static void test_pairing_accepted_after_cancel(void) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    assert(IHS_ClientAuthorizationRequest(client, &info, "1234"));
+    ProtobufCBinaryData authKey = HostReceivePairingRequest(&host);
+    assert(IHS_ClientAuthorizationCancel(client));
+    assert(IHS_ClientAuthorizationRequest(client, &info, "5678"));
+    HostSendPaired(&host, authKey, "1234");
+    HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationCanceled);
+    HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationBusy);
+
+    Results now = WaitFor(&results, &results.failed, 1);
+    assert(now.failed == 1 && now.lastFailure == IHS_AuthorizationBusy);
+    assert(now.success == 0);
+
+    ClientClose(client, &results);
+    close(host.fd);
+}
+
+/** The answer to a cancellation can get lost. The next request must not wait for it forever. */
+static void test_unanswered_pairing_cancel(void) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    assert(IHS_ClientAuthorizationRequest(client, &info, "1234"));
+    HostReceivePairingRequest(&host);
+    assert(IHS_ClientAuthorizationCancel(client));
+    assert(IHS_ClientAuthorizationRequest(client, &info, "5678"));
+    int failed = 0;
+    for (int i = 0; i < 4 && failed == 0; i++) {
+        HostReceivePairingRequest(&host);
+        HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationBusy);
+        usleep(100000);
+        IHS_MutexLock(results.lock);
+        failed = results.failed;
+        IHS_MutexUnlock(results.lock);
+    }
+    assert(failed == 1);
+
+    ClientClose(client, &results);
+    close(host.fd);
+}
+
+/** Without a cancellation from this side, the application hears about every result. Steam sends Denied if refused. */
+static void test_pairing_refused(ERemoteDeviceAuthorizationResult result) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    assert(IHS_ClientAuthorizationRequest(client, &info, "1234"));
+    HostReceivePairingRequest(&host);
+    HostSendPairingResult(&host, result);
+    Results now = WaitFor(&results, &results.failed, 1);
+    assert(now.failed == 1 && now.lastFailure == (int) result);
+    assert(!IHS_ClientAuthorizationCancel(client));
+
+    ClientClose(client, &results);
+    close(host.fd);
+}
+
+/** Cancel while the host's answer comes in: either the request is cancelled, or its result arrives. Never both. */
+static void test_cancel_or_pairing_result(void) {
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    Results results;
+    IHS_Client *client = ClientOpen(&results);
+
+    int expected = 0;
+    for (int i = 0; i < 200; i++) {
+        // Refused while the failed callback is still running
+        while (!IHS_ClientAuthorizationRequest(client, &info, "1234")) usleep(100);
+        HostReceivePairingRequest(&host);
+        HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationDenied);
+        usleep(i % 60);
+        if (IHS_ClientAuthorizationCancel(client)) {
+            HostSendPairingResult(&host, k_ERemoteDeviceAuthorizationCanceled);
+        } else {
+            expected++;
+        }
+        Results now = WaitFor(&results, &results.failed, expected);
+        assert(now.failed == expected);
+        assert(expected == 0 || now.lastFailure == IHS_AuthorizationDenied);
+    }
+    ClientClose(client, &results);
+    assert(results.failed == expected);
+    close(host.fd);
+}
+
 static void test_discover_at(void) {
     Host host;
     IHS_HostInfo info;
@@ -344,6 +542,13 @@ int main(void) {
     test_cancelled_request_stays_quiet(k_ERemoteDeviceStreamingSuccess);
     test_result_arrives();
     test_cancel_or_result();
+    test_cancelled_pairing_stays_quiet(1);
+    test_cancelled_pairing_stays_quiet(3);
+    test_pairing_accepted_after_cancel();
+    test_unanswered_pairing_cancel();
+    test_pairing_refused(k_ERemoteDeviceAuthorizationDenied);
+    test_pairing_refused(k_ERemoteDeviceAuthorizationCanceled);
+    test_cancel_or_pairing_result();
     test_discover_at();
     IHS_Quit();
     printf("client request tests OK\n");

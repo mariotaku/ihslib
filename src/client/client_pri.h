@@ -57,9 +57,16 @@ struct IHS_Client {
         IHS_MessageCallback *authorization;
         IHS_MessageCallback *streaming;
     } privCallbacks;
-    struct {
-        IHS_TimerTask *authorization;
-    } taskHandles;
+    /**
+     * The pairing request in progress, NULL if there is none. Guarded by the lock of base.
+     */
+    struct IHS_AuthorizationState *authorizationRequest;
+    /**
+     * Cancelled pairing requests that the host may still answer, and when the last of them was cancelled. Guarded by
+     * the lock of base.
+     */
+    uint32_t authorizationCancels;
+    uint64_t authorizationCancelTime;
     /**
      * The streaming request in progress, NULL if there is none. Guarded by the lock of base.
      */
