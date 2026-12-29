@@ -1,5 +1,7 @@
 # ihslib working notes for Claude
 
+@AGENTS.md
+
 ## Backlog lives in GitHub Projects
 
 All triage / follow-up work is tracked at https://github.com/users/mariotaku/projects/4 ("ihslib backlog"). Single-select `Importance` field with `High` / `Medium` / `Low` options.
