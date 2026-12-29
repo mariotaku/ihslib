@@ -113,7 +113,7 @@ void IHS_SessionPacketHeaderSerialize(const IHS_SessionPacketHeader *header, IHS
  * @param hasCrc If true, the suffix will be set to 4
  * @see IHS_SessionFrameBodyInitialize
  */
-void IHS_SessionPacketBodyInitialize(IHS_Buffer *body, bool hasCrc);
+bool IHS_SessionPacketBodyInitialize(IHS_Buffer *body, bool hasCrc);
 
 
 /**
@@ -124,7 +124,7 @@ void IHS_SessionPacketBodyInitialize(IHS_Buffer *body, bool hasCrc);
  */
 IHS_SessionPacketReturn IHS_SessionPacketParse(IHS_SessionPacket *packet, IHS_Buffer *src);
 
-void IHS_SessionPacketPadTo(IHS_SessionPacket *packet, size_t padTo);
+bool IHS_SessionPacketPadTo(IHS_SessionPacket *packet, size_t padTo);
 
 /**
  * Update header bytes and CRC for packet

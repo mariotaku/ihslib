@@ -27,17 +27,21 @@
 
 #include <assert.h>
 
-void IHS_SessionFrameBodyInitialize(IHS_Buffer *body, bool hasCrc) {
-    IHS_BufferInit(body, 2048, 2048);
+bool IHS_SessionFrameBodyInitialize(IHS_Buffer *body, bool hasCrc) {
+    // Same maximum as the receiving side; frames larger than the MTU are fragmented when sent
+    IHS_BufferInit(body, 2048, 1024 * 1024);
 
     // Reserve space for serialized header
-    IHS_BufferFillMem(body, 0, 0, IHS_PACKET_HEADER_SIZE);
+    if (IHS_BufferFillMem(body, 0, 0, IHS_PACKET_HEADER_SIZE) == 0) {
+        return false;
+    }
     IHS_BufferOffsetBy(body, IHS_PACKET_HEADER_SIZE);
     assert(body->offset == IHS_PACKET_HEADER_SIZE);
-    if (hasCrc) {
-        IHS_BufferSetSuffixLength(body, 4);
-        assert(body->suffix == 4);
+    if (hasCrc && !IHS_BufferSetSuffixLength(body, 4)) {
+        IHS_BufferClear(body, true);
+        return false;
     }
+    return true;
 }
 
 void IHS_SessionFrameClear(IHS_SessionFrame *frame, bool freeData) {
