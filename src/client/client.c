@@ -84,6 +84,14 @@ void IHS_ClientSetLogFunction(IHS_Client *client, IHS_LogFunction *logFunction) 
     IHS_BaseSetLogFunction(&client->base, logFunction);
 }
 
+void IHS_ClientGetSecretKey(IHS_Client *client, uint8_t *secretKey) {
+    IHS_BaseGetSecretKey(&client->base, secretKey);
+}
+
+void IHS_ClientSetSecretKey(IHS_Client *client, const uint8_t *secretKey) {
+    IHS_BaseSetSecretKey(&client->base, secretKey);
+}
+
 void IHS_ClientStop(IHS_Client *client) {
     IHS_BaseInterruptWorker(&client->base);
 }
@@ -130,13 +138,18 @@ bool IHS_ClientSend(IHS_Client *client, IHS_SocketAddress address, ERemoteClient
     size_t header_size = cmsg_remote_client_broadcast_header__get_packed_size(&header);
 
     IHS_Buffer buf;
-    IHS_BufferInit(&buf, 1024, 2048);
+    IHS_BufferInit(&buf, 1024, IHS_UDP_MAX_PAYLOAD_SIZE);
+    size_t payload_size = message != NULL ? protobuf_c_message_get_packed_size(message) : 0;
+    // Room for everything up front, so that none of the appends below can be refused
+    if (!IHS_BufferEnsureMaxSize(&buf, sizeof(PACKET_MAGIC) + 4 + header_size + 4 + payload_size)) {
+        IHS_BufferClear(&buf, true);
+        return false;
+    }
     IHS_BufferAppendMem(&buf, PACKET_MAGIC, sizeof(PACKET_MAGIC));
     IHS_BufferAppendUInt32LE(&buf, header_size);
     cmsg_remote_client_broadcast_header__pack(&header, IHS_BufferPointerForAppend(&buf, header_size));
     buf.size += header_size;
     if (message != NULL) {
-        size_t payload_size = protobuf_c_message_get_packed_size(message);
         IHS_BufferAppendUInt32LE(&buf, payload_size);
         protobuf_c_message_pack(message, IHS_BufferPointerForAppend(&buf, payload_size));
         buf.size += payload_size;

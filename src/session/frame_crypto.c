@@ -68,7 +68,9 @@ IHS_SessionFrameDecryptResult IHS_SessionFrameDecrypt(IHS_Session *session, cons
     const uint8_t *key = session->info.sessionKey;
     const size_t keyLen = session->info.sessionKeyLen;
     IHS_SessionFrameDecryptResult result = IHS_SessionFrameDecryptFailed;
-    IHS_BufferEnsureMaxSizeExact(out, in->size);
+    if (!IHS_BufferEnsureMaxSizeExact(out, in->size)) {
+        goto exit;
+    }
     size_t outLen = IHS_BufferMaxSize(out);
     if (IHS_CryptoSymmetricDecryptWithIV(IHS_BufferPointerAt(in, 16), in->size - 16,
                                          IHS_BufferPointerAt(in, 0), 16, key, keyLen,
