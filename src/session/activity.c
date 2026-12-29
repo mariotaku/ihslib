@@ -63,9 +63,8 @@ bool IHS_SessionGetLastGameAppID(IHS_Session *session, uint32_t *appId) {
     if (!IHS_SessionGetActivity(session, &info)) {
         return false;
     }
-    // An activity without an app id is the desktop, music, or a game the host declined to name;
-    // none of those are something a caller can look up an image for.
-    if (info.appId == 0) {
+    // The desktop has an app id too: Steam sends 413080, the app that holds its controller layout.
+    if (info.activity != IHS_SessionActivityGame || info.appId == 0) {
         return false;
     }
     if (appId != NULL) {

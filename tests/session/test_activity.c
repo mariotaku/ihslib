@@ -18,6 +18,12 @@
 #include <string.h>
 #include <stdio.h>
 
+#include "ihs_buffer.h"
+#include "ihs_buffer_ext.h"
+#include "protobuf/pb_utils.h"
+#include "protobuf/remoteplay.pb-c.h"
+#include "session/channels/ch_control.h"
+#include "session/channels/channel.h"
 #include "session/session_pri.h"
 #include "test_session.h"
 
@@ -118,10 +124,98 @@ static void test_activity_round_trip(void) {
     IHS_Quit();
 }
 
+static void Receive(IHS_Session *session, const uint8_t *data, size_t size) {
+    IHS_SessionChannel channel = {.session = session};
+    IHS_Buffer buffer;
+    // One byte more, as an empty message still needs a valid pointer
+    IHS_BufferInit(&buffer, size + 1, size + 1);
+    IHS_BufferEnsureCapacityExact(&buffer, size + 1);
+    IHS_BufferAppendMem(&buffer, data, size);
+    IHS_SessionChannelControlOnMessageReceived(&channel, k_EStreamControlSetActivity, &buffer, NULL);
+    IHS_BufferClear(&buffer, true);
+}
+
+static void ReceiveMessage(IHS_Session *session, const CSetActivityMsg *message) {
+    uint8_t data[512];
+    assert(cset_activity_msg__get_packed_size(message) <= sizeof(data));
+    Receive(session, data, cset_activity_msg__pack(message, data));
+}
+
+/** The host's message, from its bytes to the application */
+static void test_activity_message(void) {
+    IHS_Init();
+    IHS_Session *session = IHS_TestSessionCreate();
+    IHS_SessionSetSessionCallbacks(session, &sessionCallbacks, NULL);
+    activityCalls = 0;
+    uint32_t appId = 999;
+
+    // Exactly what Steam sends for the desktop. It has an app id, but it isn't a game.
+    CSetActivityMsg desktop = CSET_ACTIVITY_MSG__INIT;
+    PROTOBUF_C_SET_VALUE(desktop, activity, k_EStreamActivityDesktop);
+    PROTOBUF_C_SET_VALUE(desktop, appid, 413080);
+    PROTOBUF_C_SET_VALUE(desktop, gameid, 413080);
+    ReceiveMessage(session, &desktop);
+    assert(activityCalls == 1);
+    assert(lastCallbackInfo.activity == IHS_SessionActivityDesktop);
+    assert(lastCallbackInfo.appId == 413080);
+    assert(lastCallbackInfo.gameId == 413080);
+    assert(lastCallbackInfo.gameName[0] == '\0');
+    assert(!IHS_SessionGetLastGameAppID(session, &appId));
+
+    // The same for idle
+    CSetActivityMsg idle = CSET_ACTIVITY_MSG__INIT;
+    PROTOBUF_C_SET_VALUE(idle, activity, k_EStreamActivityIdle);
+    PROTOBUF_C_SET_VALUE(idle, appid, 769);
+    PROTOBUF_C_SET_VALUE(idle, gameid, 769);
+    ReceiveMessage(session, &idle);
+    assert(activityCalls == 2);
+    assert(lastCallbackInfo.activity == IHS_SessionActivityIdle);
+    assert(!IHS_SessionGetLastGameAppID(session, &appId));
+    assert(appId == 999);
+
+    // A game that isn't from Steam has an ID above 32 bits
+    CSetActivityMsg game = CSET_ACTIVITY_MSG__INIT;
+    PROTOBUF_C_SET_VALUE(game, activity, k_EStreamActivityGame);
+    PROTOBUF_C_SET_VALUE(game, appid, 570);
+    PROTOBUF_C_SET_VALUE(game, gameid, 0x8000000002000000ull);
+    game.game_name = "Dota 2";
+    ReceiveMessage(session, &game);
+    assert(activityCalls == 3);
+    assert(lastCallbackInfo.activity == IHS_SessionActivityGame);
+    assert(lastCallbackInfo.gameId == 0x8000000002000000ull);
+    assert(strcmp(lastCallbackInfo.gameName, "Dota 2") == 0);
+    assert(IHS_SessionGetLastGameAppID(session, &appId));
+    assert(appId == 570);
+
+    // A name that doesn't fit is cut, and still ends
+    char name[IHS_ACTIVITY_GAME_NAME_MAX + 50];
+    memset(name, 'x', sizeof(name));
+    name[sizeof(name) - 1] = '\0';
+    game.game_name = name;
+    ReceiveMessage(session, &game);
+    assert(activityCalls == 4);
+    assert(strlen(lastCallbackInfo.gameName) == IHS_ACTIVITY_GAME_NAME_MAX - 1);
+
+    // Without any field it's idle
+    Receive(session, NULL, 0);
+    assert(activityCalls == 5);
+    assert(lastCallbackInfo.activity == IHS_SessionActivityIdle);
+    assert(lastCallbackInfo.appId == 0);
+
+    // A message that ends in the middle of a field changes nothing
+    static const uint8_t broken[] = {1 << 3 | 0, k_EStreamActivityGame, 2 << 3 | 0};
+    Receive(session, broken, sizeof(broken));
+    assert(activityCalls == 5);
+
+    IHS_SessionDestroy(session);
+    IHS_Quit();
+}
+
 int main(void) {
     test_url_format();
     test_url_rejects_and_truncates();
     test_activity_round_trip();
+    test_activity_message();
     printf("activity tests OK\n");
     return 0;
 }

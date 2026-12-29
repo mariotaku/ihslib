@@ -61,8 +61,8 @@ typedef enum IHS_SessionActivity {
 typedef struct IHS_SessionActivityInfo {
     IHS_SessionActivity activity;
     /**
-     * Steam app id of the running game, or 0 when the host did not report one (which is the norm
-     * for every activity other than IHS_SessionActivityGame).
+     * Steam app id, or 0 when the host did not report one. Not always a game: for the desktop, Steam sends 413080, the
+     * app that holds its controller layout. Use IHS_SessionGetLastGameAppID to only get games.
      */
     uint32_t appId;
     /**
@@ -90,9 +90,8 @@ bool IHS_SessionGetActivity(IHS_Session *session, IHS_SessionActivityInfo *info)
 /**
  * Copy the app id of the most recently streamed game.
  *
- * Convenience wrapper over IHS_SessionGetActivity for the common "what game is this" case. An
- * activity that carries no app id (desktop, music, or a game the host did not identify) is not a
- * game, so this reports failure for it.
+ * Convenience wrapper over IHS_SessionGetActivity for the common "what game is this" case. Fails
+ * for any other activity, such as the desktop, and for a game the host did not identify.
  *
  * @param session Session instance
  * @param appId Filled in on success; left untouched on failure
