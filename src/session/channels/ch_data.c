@@ -50,7 +50,6 @@ IHS_SessionChannel *IHS_SessionChannelDataCreate(const IHS_SessionChannelDataCla
 
 void IHS_SessionChannelDataInit(IHS_SessionChannel *channel, uint16_t windowCapacity) {
     IHS_SessionChannelData *dataCh = (IHS_SessionChannelData *) channel;
-    dataCh->lock = IHS_MutexCreate();
     dataCh->windowLock = IHS_MutexCreate();
     dataCh->windowCond = IHS_CondCreate();
     dataCh->window = IHS_SessionPacketsWindowCreate(windowCapacity);
@@ -70,7 +69,6 @@ void IHS_SessionChannelDataDeinit(IHS_SessionChannel *channel) {
     IHS_MutexDestroy(dataCh->windowLock);
     IHS_CondDestroy(dataCh->windowCond);
     dataCh->window = NULL;
-    IHS_MutexDestroy(dataCh->lock);
 }
 
 void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPacket *packet) {
@@ -80,9 +78,8 @@ void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPack
     assert(type == IHS_SessionPacketTypeUnreliable || type == IHS_SessionPacketTypeUnreliableFrag);
     IHS_MutexLock(dataCh->windowLock);
     if (!IHS_SessionPacketsWindowAdd(dataCh->window, packet)) {
-        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "%s channel items overflow! Available: %u",
-                       DataChannelName(channel->type), IHS_SessionPacketsWindowAvailable(dataCh->window));
-        IHS_SessionPacketsWindowDiscard(dataCh->window, 0);
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "%s channel lost packets, going on from packet %u",
+                       DataChannelName(channel->type), packet->header.packetId);
         IHS_SessionChannelDataLost(channel);
     }
     IHS_CondSignal(dataCh->windowCond);
@@ -93,10 +90,15 @@ void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPack
 void IHS_SessionChannelDataLost(IHS_SessionChannel *channel) {
     CStreamDataLostMsg message = CSTREAM_DATA_LOST_MSG__INIT;
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeUnreliable, true, IHS_PACKET_ID_NEXT);
-    IHS_BufferAppendUInt8(&packet.body, k_EStreamDataLost);
-    IHS_BufferAppendMessage(&packet.body, (const ProtobufCMessage *) &message);
-    IHS_SessionChannelQueuePacket(channel, &packet, false);
+    if (IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeUnreliable, true,
+                                           IHS_PACKET_ID_NEXT) &&
+        IHS_BufferAppendUInt8(&packet.body, k_EStreamDataLost) != 0 &&
+        IHS_BufferAppendMessage(&packet.body, (const ProtobufCMessage *) &message) ==
+        protobuf_c_message_get_packed_size((const ProtobufCMessage *) &message)) {
+        IHS_SessionChannelQueuePacket(channel, &packet, false);
+    } else {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "No memory for data lost message");
+    }
     IHS_SessionPacketClear(&packet, true);
 }
 
@@ -116,7 +118,7 @@ size_t IHS_SessionChannelDataFrameHeaderParse(IHS_SessionDataFrameHeader *header
 static void DataThreadWorker(IHS_SessionChannelData *channel) {
     const IHS_SessionChannelDataClass *cls = (const IHS_SessionChannelDataClass *) channel->base.cls;
     IHS_SessionFrame frame;
-    IHS_BufferInit(&frame.body, 1024, 1024 * 1024);
+    IHS_BufferInit(&frame.body, 1024, IHS_SESSION_DATA_FRAME_MAX_SIZE);
     const char *channelName = DataChannelName(channel->base.type);
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "Starting %s channel", channelName);
     if (!cls->start((IHS_SessionChannel *) channel)) {
@@ -125,24 +127,31 @@ static void DataThreadWorker(IHS_SessionChannelData *channel) {
         return;
     }
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "%s channel started", channelName);
-    while (!channel->interrupted) {
+    for (;;) {
         IHS_MutexLock(channel->windowLock);
-        uint16_t discarded = IHS_SessionPacketsWindowDiscard(channel->window, DISCARD_DIFF);
-        if (discarded > 0) {
-            IHS_SessionLog(channel->base.session, IHS_LogLevelDebug, channelName, "Discarded %u packets", discarded);
-        }
-        bool hasFrame;
-        while (!(hasFrame = IHS_SessionPacketsWindowPoll(channel->window, &frame))) {
-            IHS_CondWait(channel->windowCond, channel->windowLock);
-            if (channel->interrupted) {
+        bool hasFrame = false;
+        /* Only look at interrupted while holding windowLock, which is not let go before the wait. If the stop came
+         * between the check and the wait, its signal would be missed and the worker would never wake up. */
+        while (!channel->interrupted) {
+            /* Discard before every poll, not only when no frame is ready. A lost packet keeps the head frame
+             * incomplete forever, so waiting must not skip the discard; and when the consumer has fallen behind,
+             * complete frames older than DISCARD_DIFF must go too, or the whole backlog is played late. */
+            uint16_t discarded = IHS_SessionPacketsWindowDiscard(channel->window, DISCARD_DIFF);
+            if (discarded > 0) {
+                IHS_SessionLog(channel->base.session, IHS_LogLevelDebug, channelName, "Discarded %u packets",
+                               discarded);
+            }
+            if ((hasFrame = IHS_SessionPacketsWindowPoll(channel->window, &frame))) {
                 break;
             }
+            IHS_CondWait(channel->windowCond, channel->windowLock);
         }
         IHS_MutexUnlock(channel->windowLock);
-        if (hasFrame) {
-            ReceivedFrame(channel, &frame);
-            IHS_SessionPacketsWindowReleaseFrame(&frame);
+        if (!hasFrame) {
+            break;
         }
+        ReceivedFrame(channel, &frame);
+        IHS_SessionPacketsWindowReleaseFrame(&frame);
     }
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "Stopping %s channel", channelName);
     IHS_BufferClear(&frame.body, true);
@@ -150,14 +159,8 @@ static void DataThreadWorker(IHS_SessionChannelData *channel) {
 }
 
 static void DataThreadInterrupt(IHS_SessionChannelData *channel) {
-    if (channel->interrupted) {
-        return;
-    }
-    IHS_MutexLock(channel->lock);
-    channel->interrupted = true;
-    IHS_MutexUnlock(channel->lock);
-
     IHS_MutexLock(channel->windowLock);
+    channel->interrupted = true;
     IHS_CondSignal(channel->windowCond);
     IHS_MutexUnlock(channel->windowLock);
 }
@@ -175,6 +178,10 @@ static void ReceivedFrame(IHS_SessionChannelData *channel, IHS_SessionFrame *fra
         hasHeader = true;
         size_t offset = IHS_SessionChannelDataFrameHeaderParse(&header, &frame->body);
         IHS_BufferOffsetBy(&frame->body, (int) offset);
+        // Close the loop on the input mark the host echoed back, as FinishInputMark @ 0x1fb364
+        // does. A frame that reflects no input carries mark 0 and is ignored.
+        IHS_SessionInputMarkFinish(&channel->base.session->inputMarks, header.inputMark,
+                                   header.inputRecvTimestamp, IHS_SessionPacketTimestamp());
     }
     const IHS_SessionChannelDataClass *cls = (const IHS_SessionChannelDataClass *) channel->base.cls;
     cls->dataFrame((IHS_SessionChannel *) channel, hasHeader ? &header : NULL, &frame->body);
