@@ -116,6 +116,14 @@ void IHS_HIDReportHolderAddFull(IHS_HIDReportHolder *holder, const uint8_t *curr
 static void AppendFull(IHS_HIDReportHolder *holder, const uint8_t *current, size_t len) {
     size_t offset = holder->dataBuffer.size;
     uint8_t *data = IHS_BufferPointerForAppend(&holder->dataBuffer, len);
+    if (data == NULL) {
+        // Dropped: forget it, or dedup would suppress the same state next time and a button could stay stuck
+        holder->pendingCurrentLen = 0;
+        holder->lastSentLen = 0;
+        // The caller moves on from this state, but the host never got it: a delta can't follow
+        holder->fullReportPending = true;
+        return;
+    }
     memcpy(data, current, len);
     holder->dataBuffer.size += len;
     CHIDDeviceInputReport *item = IHS_ArrayListAppend(&holder->reportItems, NULL);
@@ -161,6 +169,11 @@ void IHS_HIDReportHolderAddDelta(IHS_HIDReportHolder *holder, const uint8_t *pre
     // the report itself — reserve for that, not for reportLength.
     size_t offset = holder->dataBuffer.size;
     uint8_t *data = IHS_BufferPointerForAppend(&holder->dataBuffer, DeltaMaskSize(holder->reportLength) + len);
+    if (data == NULL) {
+        // The host chooses reportLength; send the whole state instead
+        AppendFull(holder, current, len);
+        return;
+    }
     int deltaLen = ComputeDelta(previous, current, len, holder->reportLength, data);
     // Steam takes the delta only when it actually saves space (SendBuffer @ 0x2454ec); the +8
     // accounts for the CRC and size fields a delta report carries but a full one does not.

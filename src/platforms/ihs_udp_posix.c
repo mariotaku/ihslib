@@ -69,13 +69,19 @@ int IHS_UDPSocketReceive(IHS_UDPSocket *s, IHS_UDPPacket *packet) {
     struct sockaddr_storage sender;
     socklen_t senderlen = sizeof(sender);
     ssize_t len;
-    IHS_BufferEnsureMaxSize(&packet->buffer, 2048);
-    if ((len = recvfrom(s->fd, IHS_BufferPointer(&packet->buffer), IHS_BufferMaxSize(&packet->buffer),
+    // Without a buffer, still read the datagram off the socket, so that the loop keeps blocking instead of spinning
+    uint8_t scratch;
+    bool hasBuffer = IHS_BufferEnsureMaxSize(&packet->buffer, 2048);
+    if ((len = recvfrom(s->fd, hasBuffer ? IHS_BufferPointer(&packet->buffer) : &scratch,
+                        hasBuffer ? IHS_BufferMaxSize(&packet->buffer) : sizeof(scratch),
                         0, (struct sockaddr *) &sender, &senderlen)) <= 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == ETIMEDOUT) {
             return 0;
         }
         return -1;
+    }
+    if (!hasBuffer) {
+        return 0;
     }
     packet->buffer.size = len;
     AddressFromSys(&packet->address, &sender);
