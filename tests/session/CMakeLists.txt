@@ -20,6 +20,9 @@ target_link_libraries(ihstest_silent_host PRIVATE ihs-test-session)
 ihs_add_test(video_control test_video_control.c)
 target_link_libraries(ihstest_video_control PRIVATE ihs-test-session)
 
+ihs_add_test(stream_limits test_stream_limits.c)
+target_link_libraries(ihstest_stream_limits PRIVATE ihs-test-session)
+
 ihs_add_test(control_keyboard test_control_keyboard.c)
 target_link_libraries(ihstest_control_keyboard PRIVATE ihs-test-session)
 
