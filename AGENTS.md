@@ -25,9 +25,9 @@ Field IDs for scripted updates:
 
 For every task picked off the backlog:
 
-1. **RE the Steam binary via a subagent.** Dispatch a `general-purpose` (or `Explore`) subagent over the ghidra MCP tools to trace the relevant function(s). Brief it on what you need: function names, expected behavior, magic numbers, retry counts, gating predicates, packet/field layouts, calling convention. Have the subagent **write its findings directly into the project draft item body** via `gh api graphql` `updateProjectV2DraftIssue` — verdicts as prose, decompiled snippets in fenced code blocks, address citations. The subagent must update the project, not just summarize back to you (that protects the main conversation context from huge decompiler dumps).
+1. **RE the Steam binary via a subagent.** Dispatch a subagent to trace the relevant function(s) in Ghidra. Brief it on what you need: function names, expected behavior, magic numbers, retry counts, gating predicates, packet/field layouts, calling convention. Have the subagent **write its findings directly into the project draft item body** via `gh api graphql` `updateProjectV2DraftIssue` — verdicts as prose, decompiled snippets in fenced code blocks, address citations. The subagent must update the project, not just summarize back to you (that protects the main conversation context from huge decompiler dumps).
 2. **Read the updated project body** to absorb the findings the subagent wrote.
-3. **Implement** against the now-documented behavior. Run small RE follow-ups inline if a detail is missing; if you need a wider trace, dispatch another subagent.
+3. **Implement** against the now-documented behavior, following [Every fix](#every-fix) above. Run small RE follow-ups inline if a detail is missing; if you need a wider trace, dispatch another subagent.
 4. **Commit** with a message that references what Steam does and why this change matches it.
 5. **Mark the project item Done** (or delete it if the project has no Status field set up) once committed.
 
@@ -37,7 +37,7 @@ The subagent rule exists because decompiled function dumps are large — 1000+ l
 
 ## Useful Ghidra entry points
 
-The reference program in Ghidra is named `streaming_client`. A few high-value classes / address ranges seen so far:
+The reference program in Ghidra is named `streaming_client`, and the addresses here are from it. `streaming_client_920` is a newer version with different addresses. Some protocol fields changed in it, so check there too before relying on a field. A few high-value classes / address ranges seen so far:
 
 - Video decoder: `CStreamDecoderVideo` ctor `0x20528c`, `DecodeFrame` `0x2055dc`, `OnThink` `0x205ba8`, `CheckOverflow` `0x205fc4`, `FlushPendingData` `0x206134`
 - HID input: `CStreamPlayer::OnRemoteHIDMessage` `0x228a64`, `CHIDDeviceReportThread::Run` `0x20c8d0`, `RunHIDDeviceReportThread` `0x21d4c8`, `CHIDDeviceReportGenerator::BCollectReports` `0x240784`, `SendBuffer` `0x2454ec`
@@ -48,40 +48,39 @@ The reference program in Ghidra is named `streaming_client`. A few high-value cl
 
 ## Project-specific conventions
 
-- Timestamps on the wire use `IHS_SessionPacketTimestamp()` units = `1/65536` second (see `src/session/packet.c:130`). Convert with `(value * 1000 / 65536)` for ms.
+- Timestamps on the wire use `IHS_SessionPacketTimestamp()` units = `1/65536` second (see `src/session/packet.c`). Convert with `IHS_SESSION_PACKET_TIMESTAMP_TO_MILLIS` and `IHS_SESSION_PACKET_TIMESTAMP_FROM_MILLIS`.
 - `IHS_VideoPartialFrame.timestamp` carries the per-fragment sender timestamp (added for the 150 ms stall-detect work). Maintain when adding new code paths that build partial-frame nodes.
 - Video frame header fields renamed away from Steam's misnomer: `reserved1` → `subFrameStart`, `reserved2` → `subFrameEnd`, `VideoFrameFlagReserved1Increment` → `VideoFrameFlagSubFrameAdvance`. The wire format and semantics are unchanged.
 
 ## Build / verify
 
 ```sh
+cmake -S . -B build/linux-debug -DCMAKE_BUILD_TYPE=Debug
 cmake --build build/linux-debug
-build/linux-debug/tests/session/video/ihstest_partial_frames
+ctest --test-dir build/linux-debug --output-on-failure
 ```
 
-The clangd diagnostics surfaced by the editor are misconfigured include paths — pre-existing, ignore.
+On Debian and Ubuntu this needs `libprotobuf-c-dev`, `protobuf-c-compiler`, `libmbedtls-dev` and `libsdl2-dev`.
 
-### Sanitizers (preferred for CI and non-WSL local dev)
+On every push, CI builds and tests Release against five SDL2 versions, and Debug with ASan+UBSan and with TSan.
+
+### Sanitizers
 
 CMake options:
 - `-DIHSLIB_SANITIZE_ADDRESS=ON` (`-fsanitize=address` + `-static-libasan`)
 - `-DIHSLIB_SANITIZE_UNDEFINED=ON` (`-fsanitize=undefined`)
 - `-DIHSLIB_SANITIZE_THREAD=ON` (`-fsanitize=thread`, mutually exclusive with ASan)
 
-The GitHub workflow runs two matrix jobs (ASan+UBSan, TSan) on every push.
+Set `ASAN_OPTIONS=allocator_may_return_null=1` or `TSAN_OPTIONS=allocator_may_return_null=1` as CI does, or the `buffer` test fails.
 
-### Valgrind (WSL fallback)
+### Valgrind
 
-On WSL, ASan's leak detector hits `PTRACE_ATTACH` restrictions and segfaults at exit ~30% of runs, and TSan fails to start at all ("unexpected memory mapping"). Use Valgrind instead — it's a userspace emulator so neither limitation applies:
+Where the sanitizers don't work, as on WSL, run the tests of a normal Debug build with Valgrind. It finds the same memory errors, but no threading races.
 
 ```sh
-cmake -S . -B build/linux-debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build build/linux-debug
 cd build/linux-debug
 for t in $(find . -name 'ihstest_*' -type f -executable); do
   valgrind --error-exitcode=99 --leak-check=full --show-leak-kinds=definite \
     --track-origins=yes --errors-for-leak-kinds=definite "$t"
 done
 ```
-
-Valgrind catches the same UAF/leak/uninitialised-read class as ASan; it doesn't catch threading races (use TSan in CI for those).
