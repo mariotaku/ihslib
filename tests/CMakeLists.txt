@@ -21,6 +21,7 @@ ihs_add_test(buffer test_buffer.c)
 ihs_add_test(enumeration test_enumeration.c)
 ihs_add_test(crypto test_crypto.c)
 ihs_add_test(authorization test_authorization.c)
+ihs_add_test(client_start test_client_start.c)
 ihs_add_test(udp_socket test_udp_socket.c)
 
 add_subdirectory(hid)

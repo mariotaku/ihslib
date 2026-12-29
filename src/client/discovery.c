@@ -26,35 +26,48 @@
 #include "client_pri.h"
 #include "protobuf/pb_utils.h"
 
+#include <stdlib.h>
 #include <string.h>
 
-static uint64_t DiscoveryTimerRun(int runCount, IHS_Client *client);
+/**
+ * Each start gets its own, so that the timer of an earlier one knows that it was stopped.
+ */
+typedef struct IHS_DiscoveryState {
+    IHS_Client *client;
+    uint32_t interval;
+} IHS_DiscoveryState;
 
-static void DiscoveryTimerEnd(IHS_Client *client);
+static uint64_t DiscoveryTimerRun(int runCount, void *context);
+
+static void DiscoveryTimerEnd(void *context);
 
 static bool DiscoveryBroadcast(IHS_Client *client);
 
 bool IHS_ClientStartDiscovery(IHS_Client *client, uint32_t interval) {
+    IHS_DiscoveryState *state = malloc(sizeof(IHS_DiscoveryState));
+    state->client = client;
+    state->interval = interval;
     IHS_BaseLock(&client->base);
-    if (client->discoveryTimer != NULL) {
+    if (client->discovery != NULL) {
         IHS_BaseUnlock(&client->base);
+        free(state);
         return false;
     }
-    client->discoveryInterval = interval;
-    client->discoveryTimer = IHS_TimerTaskStart(client->base.timers, (IHS_TimerRunFunction *) DiscoveryTimerRun,
-                                                (IHS_TimerEndFunction *) DiscoveryTimerEnd, 0, client);
+    client->discovery = state;
     IHS_BaseUnlock(&client->base);
+    // Without the client's lock, see IHS_TimerTaskStart
+    IHS_TimerTaskStart(client->base.timers, DiscoveryTimerRun, DiscoveryTimerEnd, 0, state);
     return true;
 }
 
 bool IHS_ClientStopDiscovery(IHS_Client *client) {
     IHS_BaseLock(&client->base);
-    if (client->discoveryTimer == NULL) {
+    if (client->discovery == NULL) {
         IHS_BaseUnlock(&client->base);
         return false;
     }
-    client->discoveryInterval = 0;
-    client->discoveryTimer = NULL;
+    // The timer frees it on its next run
+    client->discovery = NULL;
     IHS_BaseUnlock(&client->base);
     return true;
 }
@@ -79,19 +92,30 @@ void IHS_ClientDiscoveryCallback(IHS_Client *client, const IHS_SocketAddress *ad
     }
 }
 
-static uint64_t DiscoveryTimerRun(int runCount, IHS_Client *client) {
-    if (client->discoveryTimer == NULL) {
+static uint64_t DiscoveryTimerRun(int runCount, void *context) {
+    (void) runCount;
+    const IHS_DiscoveryState *state = context;
+    IHS_Client *client = state->client;
+    IHS_BaseLock(&client->base);
+    bool stopped = client->discovery != state;
+    IHS_BaseUnlock(&client->base);
+    if (stopped) {
         return 0;
     }
     IHS_ClientLog(client, IHS_LogLevelVerbose, "Discovery", "Send broadcast");
     DiscoveryBroadcast(client);
-    return client->discoveryInterval;
+    return state->interval;
 }
 
-static void DiscoveryTimerEnd(IHS_Client *client) {
+static void DiscoveryTimerEnd(void *context) {
+    IHS_DiscoveryState *state = context;
+    IHS_Client *client = state->client;
     IHS_BaseLock(&client->base);
-    client->discoveryTimer = NULL;
+    if (client->discovery == state) {
+        client->discovery = NULL;
+    }
     IHS_BaseUnlock(&client->base);
+    free(state);
 }
 
 static bool DiscoveryBroadcast(IHS_Client *client) {

@@ -37,8 +37,10 @@ typedef void (IHS_MessageCallback)(IHS_Client *client, const IHS_SocketAddress *
 
 struct IHS_Client {
     IHS_Base base;
-    IHS_TimerTask *discoveryTimer;
-    uint32_t discoveryInterval;
+    /**
+     * The running discovery, NULL if it's stopped. Guarded by the lock of base.
+     */
+    struct IHS_DiscoveryState *discovery;
     uint32_t discoverySeq;
     struct {
         const IHS_ClientDiscoveryCallbacks *discovery;
