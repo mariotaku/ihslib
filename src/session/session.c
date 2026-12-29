@@ -75,6 +75,8 @@ IHS_Session *IHS_SessionCreate(const IHS_ClientConfig *clientConfig, const IHS_S
     session->base.timers = IHS_TimerCreate();
     IHS_RetransmissionInit(&session->retransmission, session);
     session->hidManager = IHS_HIDManagerCreate();
+    IHS_SessionInputMarksInit(&session->inputMarks);
+    session->mouseMotion.lock = IHS_MutexCreate();
     session->frameStats = IHS_FrameStatsAggregatorCreate();
 
     // Default the negotiated-streaming flags to true; OnSetClientConfig will reflect the
@@ -117,6 +119,8 @@ void IHS_SessionDestroy(IHS_Session *session) {
         IHS_SessionChannelDestroy(session->channels[i]);
     }
     IHS_HIDManagerDestroy(session->hidManager);
+    IHS_SessionInputMarksDeinit(&session->inputMarks);
+    IHS_MutexDestroy(session->mouseMotion.lock);
     IHS_FrameStatsAggregatorDestroy(session->frameStats);
     IHS_TimerDestroy(session->base.timers);
     IHS_RetransmissionDeinit(&session->retransmission);
@@ -282,7 +286,16 @@ static void SessionSendWorker(void *context) {
         }
         IHS_MutexUnlock(session->sendQueueMutex);
 
-        IHS_SessionSendPacket(session, &queued->packet);
+        if (!IHS_SessionSendPacket(session, &queued->packet)) {
+            // A packet the socket refuses looks exactly like one the peer ignores: both retransmit
+            // to the attempt limit and vanish. No errno here — IHS_BaseSend returns false without
+            // any syscall when the socket is already closed, and takes a lock either way, so the
+            // value would be stale as often as not.
+            IHS_SessionLog(session, IHS_LogLevelWarn, "Session",
+                           "Failed to send Packet(channelId=%u, packetId=%u, fragmentId=%u)",
+                           queued->packet.header.channelId, queued->packet.header.packetId,
+                           queued->packet.header.fragmentId);
+        }
 
         if (queued->retransmit) {
             IHS_RetransmissionQueue(&session->retransmission, &queued->packet);

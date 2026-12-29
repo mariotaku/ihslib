@@ -43,7 +43,21 @@ typedef struct IHS_SessionInfo {
 
 typedef struct IHS_SessionConfig {
     bool enableAudio;
+    /**
+     * Whether the application can decode HEVC. The host then picks between HEVC and H.264, see
+     * IHS_StreamVideoConfig.codec for its choice.
+     */
     bool enableHevc;
+    /**
+     * Largest picture the host should stream, in pixels. Set both, or leave both 0 for 1920x1080.
+     *
+     * Current Steam goes by this, and ignores IHS_StreamingRequest.maxResolution.
+     */
+    uint32_t maxWidth, maxHeight;
+    /** Highest frame rate the host should stream at, in frames per second. 0 for 59.94. */
+    uint32_t maxFramerate;
+    /** Highest bitrate the host should stream at, in kbit/s. 0 for 30000. */
+    uint32_t maxBitrateKbps;
 } IHS_SessionConfig;
 
 typedef struct IHS_StreamSessionCallbacks {
