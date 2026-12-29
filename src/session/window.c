@@ -45,6 +45,7 @@ struct IHS_SessionPacketsWindow {
     struct {
         int pos;
         uint16_t id;
+        uint32_t sendTimestamp;
     } tail;
 };
 
@@ -57,6 +58,8 @@ static inline void FrameItemUsePacket(IHS_SessionWindowItem *item, IHS_SessionPa
 static inline void FrameItemRecycle(IHS_SessionWindowItem *item);
 
 static inline void AdvanceHead(IHS_SessionPacketsWindow *window, int count);
+
+static void StartOver(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet);
 
 IHS_SessionPacketsWindow *IHS_SessionPacketsWindowCreate(uint16_t capacity) {
     IHS_SessionPacketsWindow *window = calloc(1, sizeof(IHS_SessionPacketsWindow));
@@ -81,6 +84,8 @@ void IHS_SessionPacketsWindowDestroy(IHS_SessionPacketsWindow *window) {
 bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet) {
     /* Calculate distance of 2 items */
     int tailOffset = window->tail.pos < 0 ? 1 : (int16_t) (packet->header.packetId - window->tail.id);
+    const bool reliable = packet->header.type == IHS_SessionPacketTypeReliable ||
+                          packet->header.type == IHS_SessionPacketTypeReliableFrag;
     /* The window holds tail.id - size + 1 to tail.id; anything at or before that start was polled
      * already. The old test let through a resend of the newest packet once everything had been
      * polled (offset 0, size 0), and of the packet just before head (offset -size). Steam resends
@@ -91,7 +96,22 @@ bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPa
      * moved the tail on and the stale copy was delivered in its place. Controller freezes on
      * 26/11 lined up with these gaps. */
     if (tailOffset <= 0 && -tailOffset >= IHS_SessionPacketsWindowSize(window)) {
+        /* Ids wrap around, so after a gap of more than 32768 packets a new one looks old. Its timestamp doesn't. */
+        if (!reliable && -tailOffset > window->capacity &&
+            (int32_t) (packet->header.sendTimestamp - window->tail.sendTimestamp) > 0) {
+            StartOver(window, packet);
+            return false;
+        }
         return true;
+    }
+    /* We never ask for unreliable packets again, so the missing ones don't come. Ignoring this packet would leave the
+     * tail where it is, and every later packet would be too far ahead as well, until the ids have wrapped around:
+     * that froze the video for up to 24 seconds. Steam has room for 16384 packets, and gives up missing ones by their
+     * age (BInsertPacket @ 0x258e68, UpdateUnreliableState @ 0x25b630). One slot stays free, because a full window
+     * can't be told from an empty one. */
+    if (!reliable && tailOffset >= (int) IHS_SessionPacketsWindowAvailable(window)) {
+        StartOver(window, packet);
+        return false;
     }
     /* Not sure why but the offset is significantly larger than window capacity. Ignore it reset */
     if (tailOffset > window->capacity) {
@@ -124,6 +144,7 @@ bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPa
     if (tailOffset > 0) {
         window->tail.pos = writePos;
         window->tail.id = packet->header.packetId;
+        window->tail.sendTimestamp = packet->header.sendTimestamp;
     }
     return true;
 }
@@ -303,4 +324,17 @@ static inline void AdvanceHead(IHS_SessionPacketsWindow *window, int count) {
     if (window->head.pos > window->capacity) {
         window->head.pos = window->head.pos % window->capacity;
     }
+}
+
+static void StartOver(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet) {
+    for (int i = 0; i < window->capacity; i++) {
+        if (FrameItemIsUsed(&window->data[i])) {
+            FrameItemRecycle(&window->data[i]);
+        }
+    }
+    window->head.pos = 0;
+    window->tail.pos = 0;
+    window->tail.id = packet->header.packetId;
+    window->tail.sendTimestamp = packet->header.sendTimestamp;
+    FrameItemUsePacket(&window->data[0], packet);
 }
