@@ -227,12 +227,18 @@ static void TestFeatureReports(void) {
 
     const uint8_t power = (uint8_t) SDL_JoystickCurrentPowerLevel(SDL_GameControllerGetJoystick(controller));
     FeatureExpecting(managed, 0x02, &power, 1);
+    // Steam asks for these when it opens a controller, and later for the battery. A virtual one has neither firmware nor
+    // battery, and counts as connected with a cable.
+    const uint8_t firmware[2] = {0, 0}, battery[3] = {0, 0, 100}, connection[4] = {1, 0, 0, 0};
+    FeatureExpecting(managed, 0x0c, firmware, sizeof(firmware));
+    FeatureExpecting(managed, 0x0f, battery, sizeof(battery));
+    FeatureExpecting(managed, 0x10, connection, sizeof(connection));
     // A virtual controller has no serial number
     FeatureExpecting(managed, 0x07, (const uint8_t *) "", 0);
 
-    // Reports that ihslib doesn't know. Steam asks for the last two when it opens a controller. The number must not come
-    // back, or the zeros behind it would be taken for the controller's answer.
-    const uint8_t unknown[] = {0x00, 0x7f, 0x0c, 0x10};
+    // Reports that ihslib doesn't know. The number must not come back, or the zeros behind it would be taken for the
+    // controller's answer.
+    const uint8_t unknown[] = {0x00, 0x0b, 0x7f};
     for (size_t i = 0; i < sizeof(unknown); i++) {
         IHS_Buffer data = IHS_BUFFER_INIT(64, 256);
         assert(IHS_HIDDeviceGetFeatureReport(managed->device, &unknown[i], 1, &data, 64) == 1);

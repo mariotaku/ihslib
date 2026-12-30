@@ -8,6 +8,7 @@ target_sources(ihslib-hid-sdl PRIVATE
         sdl_hid_feature_report.c
         sdl_hid_event.c
         sdl_hid_manager.c
+        sdl_hid_power.c
         sdl_hid_report.c
         sdl_hid_utils.c)
 
