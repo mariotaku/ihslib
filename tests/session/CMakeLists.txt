@@ -34,6 +34,8 @@ target_link_libraries(ihstest_control_hid PRIVATE ihs-test-session)
 
 ihs_add_test(frame_stats test_frame_stats.c)
 
+ihs_add_test(host_clock test_host_clock.c)
+
 ihs_add_test(input_mark test_input_mark.c)
 target_link_libraries(ihstest_input_mark PRIVATE ihs-test-session)
 

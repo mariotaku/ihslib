@@ -78,6 +78,7 @@ IHS_Session *IHS_SessionCreate(const IHS_ClientConfig *clientConfig, const IHS_S
     IHS_RetransmissionInit(&session->retransmission, session);
     session->hidManager = IHS_HIDManagerCreate();
     IHS_SessionInputMarksInit(&session->inputMarks);
+    IHS_SessionHostClockInit(&session->hostClock);
     session->mouseMotion.lock = IHS_MutexCreate();
     session->frameStats = IHS_FrameStatsAggregatorCreate();
 
@@ -210,6 +211,7 @@ static void SessionRecvCallback(IHS_Base *base, const IHS_SocketAddress *address
     IHS_SessionPacketType packetType = packet.header.type;
     if (packetType == IHS_SessionPacketTypeACK) {
         IHS_RetransmissionAcknowledge(&session->retransmission, channelId, packet.header.packetId);
+        IHS_SessionReceivedAnswer(session, &packet);
     } else if (packetType == IHS_SessionPacketTypeNACK) {
         OnNACK(session, &packet);
     }
@@ -221,6 +223,16 @@ static void SessionRecvCallback(IHS_Base *base, const IHS_SocketAddress *address
                        channelId);
     }
     IHS_SessionPacketClear(&packet, true);
+}
+
+void IHS_SessionReceivedAnswer(IHS_Session *session, const IHS_SessionPacket *packet) {
+    if (packet->body.size < sizeof(uint32_t)) {
+        return;
+    }
+    uint32_t echoed;
+    IHS_ReadUInt32LE(IHS_BufferPointer(&packet->body), &echoed);
+    IHS_SessionHostClockAnswered(&session->hostClock, echoed, packet->header.sendTimestamp,
+                                 IHS_SessionPacketTimestamp());
 }
 
 /**

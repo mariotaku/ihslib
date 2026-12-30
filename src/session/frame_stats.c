@@ -162,6 +162,11 @@ void IHS_FrameStatsRecordReceived(IHS_FrameStatsAggregator *agg, uint16_t frameI
         slot->inUse = true;
         slot->frameSize = frameSize;
         slot->inputMark = inputMark;
+        /* The host's clock is only known to half a round trip. Don't let a frame arrive before it was sent. */
+        if ((int32_t) (senderSendTimestamp - recvTimestamp) > 0) {
+            senderFrameTimestamp -= senderSendTimestamp - recvTimestamp;
+            senderSendTimestamp = recvTimestamp;
+        }
         set_event(slot, EV_FRAME_START, senderFrameTimestamp);
         set_event(slot, EV_FRAME_SEND, senderSendTimestamp);
         set_event(slot, EV_FRAME_RECV, recvTimestamp);

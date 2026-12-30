@@ -146,8 +146,8 @@ void IHS_VideoFrameStatsReceived(IHS_VideoFrameStatsRing *ring, const IHS_VideoF
     uint32_t frameTimestamp = info->frameTimestamp;
     uint32_t sendTimestamp = info->sendTimestamp;
     uint32_t inputRecvTimestamp = info->inputRecvTimestamp;
-    // 0x1fab7c: when the host's clock reads ahead of ours the host-side timestamps are shifted back
-    // onto our clock, so that the spans mixing the two clocks below cannot come out negative.
+    // 0x1fab7c: the host's clock is only known to half a round trip. If a frame seems to arrive before
+    // it was sent, its times are moved back, so that the spans below cannot come out negative.
     if (TimestampIsNewer(sendTimestamp, info->recvTimestamp)) {
         uint32_t skew = sendTimestamp - info->recvTimestamp;
         sendTimestamp -= skew;

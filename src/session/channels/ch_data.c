@@ -180,6 +180,10 @@ static void ReceivedFrame(IHS_SessionChannelData *channel, IHS_SessionFrame *fra
         IHS_BufferOffsetBy(&frame->body, (int) offset);
         header.sendTimestamp = frame->header.sendTimestamp;
         header.recvTimestamp = IHS_SessionPacketTimestamp();
+        if (!IHS_SessionHostClockGetOffset(&channel->base.session->hostClock, &header.hostClockOffset)) {
+            // The host always answers before it sends data. Otherwise, count no time for the network
+            header.hostClockOffset = header.sendTimestamp - header.recvTimestamp;
+        }
         // Close the loop on the input mark the host echoed back, as FinishInputMark @ 0x1fb364
         // does. A frame that reflects no input carries mark 0 and is ignored.
         IHS_SessionInputMarkEntry inputMark;

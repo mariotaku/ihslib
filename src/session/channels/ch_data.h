@@ -43,6 +43,12 @@ typedef struct IHS_SessionDataFrameHeader {
      */
     uint32_t sendTimestamp;
     uint32_t recvTimestamp;
+    /**
+     * Subtract it from the times the host took (timestamp, inputRecvTimestamp and sendTimestamp) to compare them with
+     * ours. OnDataPacket @ 0x1ff804 does that for all of them right away. Here they stay as they are, as differences
+     * between them must not change when the offset does.
+     */
+    uint32_t hostClockOffset;
     bool hasInputMark;
     uint32_t inputEventTimestamp;
     uint32_t inputSendTimestamp;

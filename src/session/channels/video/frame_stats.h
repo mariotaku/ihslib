@@ -81,9 +81,10 @@ typedef struct IHS_VideoFrameStatsRing {
 } IHS_VideoFrameStatsRing;
 
 /**
- * What DataReceived knows about a freshly arrived data frame. Timestamps carried in the frame
- * header are in the *host's* clock; the ones the client takes are local. RecordFrameReceived
- * @ 0x1fab7c re-bases the host's onto ours when the host's clock is ahead, and so does this.
+ * What DataReceived knows about a freshly arrived data frame. All timestamps are in our clock, so the
+ * ones the host took are converted before. That is only exact to half a round trip, so
+ * RecordFrameReceived @ 0x1fab7c moves them back if the frame seems to arrive before it was sent, and
+ * so does this.
  */
 typedef struct IHS_VideoFrameStatsInfo {
     uint16_t frameId;
@@ -101,7 +102,7 @@ typedef struct IHS_VideoFrameStatsInfo {
     uint32_t inputEventTimestamp;
     /** When the input message was handed to the wire, local clock. Event 1 (InputEventSend). */
     uint32_t inputSendTimestamp;
-    /** When the host received the input, host clock. Event 2 (InputEventRecv). */
+    /** When the host received the input. Event 2 (InputEventRecv). */
     uint32_t inputRecvTimestamp;
 } IHS_VideoFrameStatsInfo;
 

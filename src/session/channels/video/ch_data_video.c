@@ -247,9 +247,14 @@ static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrame
      * for this frame in the stats aggregator, which the application's own reports
      * are added to. Done outside the videoCh mutex so the aggregator's own lock
      * orders independently. Mirrors Steam's RecordFrameReceived (0x001faac4). */
+    const uint32_t frameTimestamp = header->timestamp - header->hostClockOffset;
+    const uint32_t sendTimestamp = header->sendTimestamp - header->hostClockOffset;
+    // 0 if the frame reflects no input
+    const uint32_t inputRecvTimestamp = header->inputRecvTimestamp != 0
+                                        ? header->inputRecvTimestamp - header->hostClockOffset : 0;
     if (channel->session->frameStats != NULL) {
         IHS_FrameStatsRecordReceived(channel->session->frameStats, header->id,
-                                     header->timestamp, header->sendTimestamp, header->recvTimestamp,
+                                     frameTimestamp, sendTimestamp, header->recvTimestamp,
                                      0 /* frameSize unknown until assembly */, header->inputMark);
     }
 
@@ -259,14 +264,14 @@ static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrame
     // @ 0x1faac4 does off OnDataPacket.
     IHS_VideoFrameStatsReceived(&videoCh->frameStats, &(IHS_VideoFrameStatsInfo) {
             .frameId = header->id,
-            .frameTimestamp = header->timestamp,
-            .sendTimestamp = header->sendTimestamp,
+            .frameTimestamp = frameTimestamp,
+            .sendTimestamp = sendTimestamp,
             .recvTimestamp = header->recvTimestamp,
             .inputMark = header->inputMark,
             .hasInputMark = header->hasInputMark,
             .inputEventTimestamp = header->inputEventTimestamp,
             .inputSendTimestamp = header->inputSendTimestamp,
-            .inputRecvTimestamp = header->inputRecvTimestamp,
+            .inputRecvTimestamp = inputRecvTimestamp,
     });
 
     if (vhead.flags & VideoFrameFlagKeyFrame) {
