@@ -146,6 +146,17 @@ int main(void) {
     assert(folded == 2);                  /* frames 5 and 6 */
     assert(latest == 6);
 
+    /* The host's clock is only known to half a round trip, so a frame can seem to arrive before it was
+     * sent. That took no time, not the 18 hours after which the clock wraps around. */
+    IHS_FrameStatsAccumulatorReset(&agg->accumulator);
+    IHS_FrameStatsRecordReceived(agg, 7, MS_TICKS(101), MS_TICKS(103), MS_TICKS(100), 1024, 0);
+    IHS_FrameStatsRecordStage(agg, 7, (IHS_VideoFrameStage) 18, MS_TICKS(120));
+    IHS_FrameStatsRecordComplete(agg, 7, IHS_VideoFrameResultDisplayed);
+    folded = IHS_FrameStatsAggregatorDrain(agg, &latest);
+    assert(folded == 1);
+    expect_slot(agg, SLOT_NETWORK, 1, 0.0f);
+    expect_slot(agg, SLOT_CLIENT, 1, 20.0f);
+
     IHS_FrameStatsAggregatorDestroy(agg);
     return 0;
 }

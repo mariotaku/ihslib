@@ -32,17 +32,47 @@
 
 typedef struct IHS_Session IHS_Session;
 
+/** The newest packet of a channel the host has acknowledged. */
+typedef struct IHS_RetransmissionAcknowledged {
+    bool valid;
+    uint16_t packetId;
+} IHS_RetransmissionAcknowledged;
+
 typedef struct IHS_SessionRetransmission {
     IHS_Session *session;
     IHS_Mutex *lock;
     IHS_Queue *queue;
+    /**
+     * By channel id. A packet joins the queue only after it was sent, so its ACK may come before that and find nothing
+     * to stop. This keeps such a packet from being sent again.
+     */
+    IHS_RetransmissionAcknowledged acknowledged[IHS_SessionChannelIdMax + 1];
+    /** When the host last confirmed a packet, or the first of the waiting ones was queued. */
+    uint64_t waitingSince;
+    /** A timer task is sending the queued packets again. */
+    bool running;
+    /** The host confirmed nothing for too long, and the session is being disconnected. */
+    bool gaveUp;
 } IHS_SessionRetransmission;
 
 void IHS_RetransmissionInit(IHS_SessionRetransmission *retransmission, IHS_Session *session);
 
 void IHS_RetransmissionDeinit(IHS_SessionRetransmission *retransmission);
 
+/**
+ * Send a packet again and again until the host acknowledges it. Call it after the packet was sent. The queue keeps its
+ * own copy, so the packet still belongs to the caller.
+ * @return \p false if the packet won't be sent again
+ */
 bool IHS_RetransmissionQueue(IHS_SessionRetransmission *retransmission, IHS_SessionPacket *packet);
 
-bool IHS_RetransmissionCancel(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
-                              uint16_t packetId, uint16_t fragmentId);
+/**
+ * The host has every packet of the channel up to this one. It sends one ACK for all packets that arrived together, and
+ * never names the older ones.
+ */
+void IHS_RetransmissionAcknowledge(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
+                                   uint16_t packetId);
+
+/** The host has this packet, but one before it is missing. */
+void IHS_RetransmissionCancel(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
+                              uint16_t packetId);

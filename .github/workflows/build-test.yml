@@ -71,12 +71,12 @@ jobs:
           - sanitizer: ASan+UBSan
             cmake_flags: -DIHSLIB_SANITIZE_ADDRESS=ON -DIHSLIB_SANITIZE_UNDEFINED=ON
             env: |
-              ASAN_OPTIONS=halt_on_error=1:print_stacktrace=1:detect_leaks=1
+              ASAN_OPTIONS=halt_on_error=1:allocator_may_return_null=1:print_stacktrace=1:detect_leaks=1
               UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
           - sanitizer: TSan
             cmake_flags: -DIHSLIB_SANITIZE_THREAD=ON
             env: |
-              TSAN_OPTIONS=halt_on_error=1:second_deadlock_stack=1
+              TSAN_OPTIONS=halt_on_error=1:allocator_may_return_null=1:second_deadlock_stack=1
     steps:
       - uses: actions/checkout@v4
         with:

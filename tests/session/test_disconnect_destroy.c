@@ -22,9 +22,8 @@
 // writing through `discoveryChannel->disconnectTimerTask` and calling
 // OnDisconnect on the freed channel + session.
 //
-// The fix calls IHS_TimerTaskStopImmediate from OnDiscoveryDeinit so the timer
-// task is removed (and its end callback fired) synchronously while the channel
-// is still valid.
+// The fix stops the timer task from OnDiscoveryDeinit, so it is removed (and its
+// end callback fired) synchronously while the channel is still valid.
 //
 // This test exercises both the immediate destroy path (no time for the timer to
 // fire) and a destroy-after-brief-sleep path (timer is mid-execution). Run under
@@ -61,6 +60,33 @@ static void test_destroy_after_timer_starts_firing(void) {
     IHS_SessionDestroy(session);
 }
 
+/** The application may disconnect twice, or while the library is doing so already. No task may be left behind. */
+static void test_destroy_after_disconnecting_twice(void) {
+    IHS_Session *session = IHS_TestSessionCreate();
+    IHS_SessionDisconnect(session);
+    IHS_SessionDisconnect(session);
+    IHS_SessionDestroy(session);
+}
+
+static void run_pending(void *context) {
+    IHS_TimerRunPending(context);
+}
+
+/**
+ * The application disconnects just when the host has done so. The worker is still in its last round, and ends the new
+ * task before IHS_TimerTaskStart returns it.
+ */
+static void test_destroy_after_task_ended_at_once(void) {
+    IHS_Session *session = IHS_TestSessionCreate();
+    IHS_SessionInterrupt(session);
+    // Stands in for the worker: it is woken up when a task is started
+    IHS_TimerSetWakeup(session->base.timers, run_pending, session->base.timers);
+    IHS_SessionDisconnect(session);
+    IHS_TimerSetWakeup(session->base.timers, NULL, NULL);
+    assert(IHS_TimerNextDeadline(session->base.timers) == 0);
+    IHS_SessionDestroy(session);
+}
+
 int main(void) {
     IHS_Init();
     for (int i = 0; i < 5; ++i) {
@@ -69,6 +95,8 @@ int main(void) {
     for (int i = 0; i < 5; ++i) {
         test_destroy_after_timer_starts_firing();
     }
+    test_destroy_after_disconnecting_twice();
+    test_destroy_after_task_ended_at_once();
     IHS_Quit();
     printf("disconnect-destroy UAF tests OK\n");
     return 0;

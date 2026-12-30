@@ -41,7 +41,9 @@ IHS_HIDManager *IHS_HIDManagerCreate() {
     IHS_ArrayListInit(&manager->providers, sizeof(IHS_HIDProvider *));
     IHS_ArrayListInit(&manager->devices, sizeof(IHS_HIDManagedDevice *));
     IHS_ArrayListInit(&manager->inputReports, sizeof(IHS_HIDDeviceReportMessage *));
+    IHS_ArrayListInit(&manager->waitingCommands, sizeof(CHIDMessageToRemote *));
     manager->devicesLock = IHS_MutexCreate();
+    atomic_init(&manager->reportsPending, false);
     return manager;
 }
 
@@ -49,6 +51,14 @@ void IHS_HIDManagerDestroy(IHS_HIDManager *manager) {
     if (manager->pollTimer != NULL) {
         IHS_TimerTaskStop(manager->pollTimer);
         manager->pollTimer = NULL;
+    }
+    if (manager->retryTimer != NULL) {
+        IHS_TimerTaskStop(manager->retryTimer);
+        manager->retryTimer = NULL;
+    }
+    for (size_t i = 0, j = manager->waitingCommands.size; i < j; ++i) {
+        chidmessage_to_remote__free_unpacked(
+                *((CHIDMessageToRemote **) IHS_ArrayListGet(&manager->waitingCommands, i)), NULL);
     }
     // Defensively close anything still open. Discovery deinit normally runs CloseAll, but
     // tests / abnormal teardown paths may skip that; the second CloseAll is a no-op once
@@ -71,13 +81,13 @@ void IHS_HIDManagerDestroy(IHS_HIDManager *manager) {
     IHS_ArrayListDeinit(&manager->devices);
     IHS_ArrayListDeinit(&manager->providers);
     IHS_ArrayListDeinit(&manager->inputReports);
+    IHS_ArrayListDeinit(&manager->waitingCommands);
     IHS_MutexDestroy(manager->devicesLock);
     free(manager);
 }
 
 void IHS_HIDManagerCloseAll(IHS_HIDManager *manager) {
-    // ManagedDeviceClose grabs per-device locks and re-enters the manager via
-    // RemoveClosedDevice (which itself takes devicesLock). Snapshot under the list lock,
+    // ManagedDeviceClose re-enters the manager, which takes devicesLock. Snapshot under the list lock,
     // release it, then close each device — keeps the critical section tiny and avoids
     // lock-order entanglement with the per-device lock.
     size_t count;
@@ -85,7 +95,7 @@ void IHS_HIDManagerCloseAll(IHS_HIDManager *manager) {
     for (size_t i = 0; i < count; ++i) {
         IHS_HIDManagedDeviceClose(snapshot[i]);
     }
-    free(snapshot);
+    IHS_HIDManagerReleaseSnapshot(manager, snapshot, count);
 }
 
 IHS_HIDManagedDevice *IHS_HIDManagerOpenDevice(IHS_HIDManager *manager, const char *path) {
@@ -102,14 +112,19 @@ IHS_HIDManagedDevice *IHS_HIDManagerOpenDevice(IHS_HIDManager *manager, const ch
     IHS_HIDManagedDevice *managed = calloc(1, sizeof(IHS_HIDManagedDevice));
     managed->manager = manager;
     managed->device = device;
+    managed->users = 1;
     managed->lock = IHS_MutexCreate();
     IHS_MutexLock(manager->devicesLock);
     managed->id = ++manager->lastDeviceId;
-    IHS_HIDReportHolderInit(&managed->reportHolder, managed->id);
-    IHS_ArrayListAppend(&manager->devices, &managed);
     IHS_MutexUnlock(manager->devicesLock);
+    IHS_HIDReportHolderInit(&managed->reportHolder, managed->id);
     device->managed = managed;
     IHS_HIDManagedDeviceOpened(managed);
+    // Only now other threads may find it. The one that feeds input looks for it as soon as the user
+    // moves the controller, and must not see it half ready.
+    IHS_MutexLock(manager->devicesLock);
+    IHS_ArrayListAppend(&manager->devices, &managed);
+    IHS_MutexUnlock(manager->devicesLock);
     return managed;
 }
 
@@ -125,6 +140,7 @@ IHS_HIDManagedDevice *IHS_HIDManagerFindDeviceByID(IHS_HIDManager *manager, uint
         if (managed->closed) continue;
         if (managed->id == id) {
             result = managed;
+            result->users++;
             break;
         }
     }
@@ -141,6 +157,7 @@ IHS_HIDManagedDevice *IHS_HIDManagerFindDevice(IHS_HIDManager *manager, IHS_HIDD
         if (managed->closed) continue;
         if (predicate(value, (const IHS_HIDDevice **) &managed->device) == 0) {
             result = managed;
+            result->users++;
             break;
         }
     }
@@ -155,11 +172,20 @@ IHS_HIDManagedDevice **IHS_HIDManagerSnapshotOpenDevices(IHS_HIDManager *manager
     size_t n = 0;
     for (size_t i = 0; i < total; ++i) {
         IHS_HIDManagedDevice *managed = *((IHS_HIDManagedDevice **) IHS_ArrayListGet(&manager->devices, i));
-        if (!managed->closed) out[n++] = managed;
+        if (managed->closed) continue;
+        managed->users++;
+        out[n++] = managed;
     }
     IHS_MutexUnlock(manager->devicesLock);
     *count = n;
     return out;
+}
+
+void IHS_HIDManagerReleaseSnapshot(IHS_HIDManager *manager, IHS_HIDManagedDevice **snapshot, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        IHS_HIDManagerReleaseDevice(manager, snapshot[i]);
+    }
+    free(snapshot);
 }
 
 bool IHS_HIDManagerNotifyDeviceClosed(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
@@ -173,18 +199,34 @@ bool IHS_HIDManagerNotifyDeviceClosed(IHS_HIDManager *manager, IHS_HIDManagedDev
     return IHS_SessionChannelControlSendHIDMsg(channel, &message);
 }
 
-void IHS_HIDManagerRemoveClosedDevice(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
-    // Deferred-free model: flip `closed` under the list lock so concurrent Find* callers
-    // stop returning this slot, but leave the IHS_HIDManagedDevice * itself valid. Any
-    // thread that already obtained the pointer before the flag flipped continues to see
-    // live memory; the slot is reclaimed in IHS_HIDManagerDestroy. The inner IHS_HIDDevice
-    // is freed by the caller (IHS_HIDManagedDeviceClose) right after this returns —
-    // callers using `managed->device` racing against close is a separate, pre-existing
-    // hazard that this change does not address.
-    IHS_SessionLog(manager->session, IHS_LogLevelDebug, "HID", "MarkDeviceClosed, id=%u", managed->id);
+bool IHS_HIDManagerMarkDeviceClosed(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
+    // Flip `closed` under the list lock so Find* callers stop returning this slot. The slot itself is
+    // reclaimed in IHS_HIDManagerDestroy, and the device in it when its last user releases it.
     IHS_MutexLock(manager->devicesLock);
+    bool changed = !managed->closed;
     managed->closed = true;
     IHS_MutexUnlock(manager->devicesLock);
+    if (changed) {
+        IHS_SessionLog(manager->session, IHS_LogLevelDebug, "HID", "MarkDeviceClosed, id=%u", managed->id);
+    }
+    return changed;
+}
+
+void IHS_HIDManagerReleaseDevice(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
+    IHS_MutexLock(manager->devicesLock);
+    assert(managed->users > 0);
+    managed->users--;
+    bool last = managed->users == 0;
+    IHS_MutexUnlock(manager->devicesLock);
+    if (!last) {
+        return;
+    }
+    // Nobody can find it any more, so this runs once, and without a lock as for every other callback
+    IHS_HIDDevice *device = managed->device;
+    device->cls->close(device);
+    managed->device = NULL;
+    device->managed = NULL;
+    device->cls->free(device);
 }
 
 void IHS_HIDManagerAddProvider(IHS_HIDManager *manager, IHS_HIDProvider *provider) {
@@ -193,7 +235,7 @@ void IHS_HIDManagerAddProvider(IHS_HIDManager *manager, IHS_HIDProvider *provide
     if (manager->pollTimer == NULL && manager->session != NULL) {
         // Lazy-start the periodic poll task on the first provider so sessions that never
         // use HID pay no wakeup cost.
-        manager->pollTimer = IHS_TimerTaskStart(manager->session->timers, HIDPollTick, NULL,
+        manager->pollTimer = IHS_TimerTaskStart(manager->session->base.timers, HIDPollTick, NULL,
                                                 HID_POLL_INTERVAL_MS, manager);
     }
 }
@@ -211,6 +253,10 @@ void IHS_HIDManagerRemoveProvider(IHS_HIDManager *manager, IHS_HIDProvider *prov
 // Snapshot the device list under devicesLock and iterate the snapshot, so concurrent
 // Open/Close on the SDL event thread or session worker can't race with the poll walk
 // and so the slow poll callback runs without devicesLock held.
+void IHS_HIDManagerMarkReportsPending(IHS_HIDManager *manager) {
+    atomic_store(&manager->reportsPending, true);
+}
+
 static uint64_t HIDPollTick(int runCount, void *context) {
     (void) runCount;
     IHS_HIDManager *manager = context;
@@ -238,8 +284,12 @@ static uint64_t HIDPollTick(int runCount, void *context) {
             IHS_HIDManagedDeviceClose(managed);
         }
     }
-    free(snapshot);
-    if (anyData) {
+    IHS_HIDManagerReleaseSnapshot(manager, snapshot, count);
+    // Exchange after the drain so reports appended by poll() above are covered too. This tick is
+    // the sole sender: input events only stash into the holders and set this flag, so however many
+    // events arrived in the last 8 ms, they leave as one message — the shape Steam's
+    // UpdateHIDDeviceReports @ 0x21db28 produces.
+    if (atomic_exchange(&manager->reportsPending, false) || anyData) {
         IHS_SessionHIDSendReport(manager->session);
     }
     return HID_POLL_INTERVAL_MS;

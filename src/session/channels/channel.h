@@ -113,4 +113,8 @@ bool IHS_SessionChannelQueuePacket(IHS_SessionChannel *channel, IHS_SessionPacke
 
 bool IHS_SessionChannelQueueFrame(IHS_SessionChannel *channel, IHS_SessionFrame *frame, bool enableRetransmit);
 
-void IHS_SessionChannelPacketAck(IHS_SessionChannel *channel, int32_t packetId, bool ok);
+/**
+ * Acknowledge every packet of the channel up to this one.
+ * @param timestamp Send timestamp of the peer's newest packet, plus the time passed since it arrived
+ */
+void IHS_SessionChannelPacketAck(IHS_SessionChannel *channel, int32_t packetId, uint32_t timestamp);

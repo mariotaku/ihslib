@@ -34,6 +34,10 @@ IHS_HIDDevice *IHS_HIDDeviceCreate(const IHS_HIDDeviceClass *cls);
 
 void IHS_HIDManagedDeviceOpened(IHS_HIDManagedDevice *managed);
 
+/**
+ * Close the device for the host, so nobody finds it any more. The device itself is closed and freed once
+ * everyone who is still using it has released it. Does nothing if it was closed before.
+ */
 void IHS_HIDManagedDeviceClose(IHS_HIDManagedDevice *managed);
 
 int IHS_HIDDeviceWrite(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen);

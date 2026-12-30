@@ -36,11 +36,6 @@
 #include "ihs_buffer_ext.h"
 #include "hid/manager.h"
 
-typedef struct {
-    IHS_SessionChannel base;
-    IHS_TimerTask *disconnectTimerTask;
-} DiscoveryChannel;
-
 static void OnDiscoveryDeinit(IHS_SessionChannel *channel);
 
 static void OnDiscoveryReceived(IHS_SessionChannel *channel, IHS_SessionPacket *packet);
@@ -61,7 +56,7 @@ static void DisconnectTimerEnd(void *context);
 static const IHS_SessionChannelClass ChannelClass = {
         .received = OnDiscoveryReceived,
         .deinit = OnDiscoveryDeinit,
-        .instanceSize = sizeof(DiscoveryChannel)
+        .instanceSize = sizeof(IHS_SessionChannel)
 };
 
 IHS_SessionChannel *IHS_SessionChannelDiscoveryCreate(IHS_Session *session) {
@@ -70,21 +65,13 @@ IHS_SessionChannel *IHS_SessionChannelDiscoveryCreate(IHS_Session *session) {
 }
 
 void IHS_SessionChannelDiscoveryDisconnect(IHS_SessionChannel *channel) {
-    DiscoveryChannel *discoveryCh = (DiscoveryChannel *) channel;
-    discoveryCh->disconnectTimerTask = IHS_TimerTaskStart(channel->session->timers, DisconnectTimerRun,
-                                                          DisconnectTimerEnd, 0, channel);
+    IHS_TimerTaskStart(channel->session->base.timers, DisconnectTimerRun, DisconnectTimerEnd, 0, channel);
 }
 
 static void OnDiscoveryDeinit(IHS_SessionChannel *channel) {
-    DiscoveryChannel *discoveryCh = (DiscoveryChannel *) channel;
-    if (discoveryCh->disconnectTimerTask != NULL) {
-        // Use StopImmediate so DisconnectTimerEnd fires synchronously here, while
-        // the channel is still valid. With the deferred Stop, the timer thread would
-        // run the end callback after IHS_SessionDestroy had already freed the channel
-        // — DisconnectTimerEnd writes to discoveryChannel->disconnectTimerTask and
-        // calls OnDisconnect, both on freed memory.
-        IHS_TimerTaskStopImmediate(discoveryCh->disconnectTimerTask);
-    }
+    // Here, while the channel is still valid. DisconnectTimerEnd would use freed memory if it ran later. There may be
+    // more than one task, or none: any thread can disconnect, and the worker ends the tasks.
+    IHS_TimerStopTasks(channel->session->base.timers, DisconnectTimerRun, channel);
 }
 
 static void OnDiscoveryReceived(IHS_SessionChannel *channel, IHS_SessionPacket *packet) {
@@ -110,7 +97,8 @@ static void OnConnectACK(IHS_SessionChannel *channel, const IHS_SessionPacket *p
     // Drop stale / replayed ACKs that arrive after the handshake has progressed.
     if (session->state.connectionState != IHS_SessionConnectionStateConnecting) return;
     session->state.hostConnectionId = packet->header.srcConnectionId;
-    IHS_SessionCancelRetransmission(session, IHS_SessionChannelIdDiscovery, 0, 0);
+    IHS_SessionReceivedAnswer(session, packet);
+    IHS_RetransmissionAcknowledge(&session->retransmission, IHS_SessionChannelIdDiscovery, 0);
 
     IHS_SessionChannel *control = IHS_SessionChannelFor(session, IHS_SessionChannelIdControl);
     IHS_SessionChannelControlHandshake(control, false);
@@ -163,13 +151,16 @@ static void OnPingRequest(IHS_SessionChannel *channel, const IHS_SessionPacket *
     size_t msgSize = cdiscovery_ping_response__get_packed_size(&response);
 
     IHS_SessionPacket outPacket;
-    IHS_SessionChannelInitializePacket(channel, &outPacket, IHS_SessionPacketTypeUnconnected, true, 0);
-    IHS_BufferAppendUInt8(&outPacket.body, k_EStreamDiscoveryPingResponse);
-    IHS_BufferAppendUInt32LE(&outPacket.body, msgSize);
-    IHS_BufferAppendMessage(&outPacket.body, (const ProtobufCMessage *) &response);
-
-    IHS_SessionPacketPadTo(&outPacket, request->packet_size_requested);
-    IHS_SessionQueuePacket(channel->session, &outPacket, false);
+    if (IHS_SessionChannelInitializePacket(channel, &outPacket, IHS_SessionPacketTypeUnconnected, true, 0) &&
+        IHS_BufferAppendUInt8(&outPacket.body, k_EStreamDiscoveryPingResponse) != 0 &&
+        IHS_BufferAppendUInt32LE(&outPacket.body, msgSize) != 0 &&
+        IHS_BufferAppendMessage(&outPacket.body, (const ProtobufCMessage *) &response) == msgSize &&
+        IHS_SessionPacketPadTo(&outPacket, request->packet_size_requested)) {
+        IHS_SessionQueuePacket(channel->session, &outPacket, false);
+    } else {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Session", "Can't answer ping request for %u bytes",
+                       request->packet_size_requested);
+    }
     IHS_SessionPacketClear(&outPacket, true);
 }
 
@@ -179,15 +170,14 @@ static uint64_t DisconnectTimerRun(int runCount, void *context) {
         return 0;
     }
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeDisconnect, true, 0);
-    packet.header.retransmitCount = runCount;
-    IHS_SessionChannelQueuePacket(channel, &packet, false);
+    if (IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeDisconnect, true, 0)) {
+        packet.header.retransmitCount = runCount;
+        IHS_SessionChannelQueuePacket(channel, &packet, false);
+    }
     IHS_SessionPacketClear(&packet, true);
     return 100;
 }
 
 static void DisconnectTimerEnd(void *context) {
-    DiscoveryChannel *discoveryChannel = context;
-    discoveryChannel->disconnectTimerTask = NULL;
-    OnDisconnect(&discoveryChannel->base);
+    OnDisconnect(context);
 }

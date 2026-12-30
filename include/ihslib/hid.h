@@ -42,20 +42,6 @@ typedef struct IHS_HIDDeviceInfo IHS_HIDDeviceInfo;
 
 #pragma clang diagnostic push
 #pragma ide diagnostic ignored "OCUnusedGlobalDeclarationInspection"
-/**
- * What a gamepad can do, as the host is told it.
- *
- * The 2022 streaming_client derives most of these from the SDL mapping string, and the rest from
- * the controller's type or GUID — which makes several of them proxies rather than real answers. The
- * newer streaming_client_920 replaces those proxies with SDL3 capability queries whose property
- * names (`SDL.joystick.cap.rumble`, `.mono_led`, `.rgb_led`) are what actually named the bits below;
- * before that they were known only by which controllers happened to set them.
- *
- * Three are still unnamed, and are likely to stay that way. The client only ever writes them; no
- * consumer exists in any binary available here, the protobuf carries caps_bits as a bare uint32
- * with no descriptor-level enum, and no public naming exists. What each one is gated on is recorded
- * below, which is the most that can honestly be said.
- */
 typedef enum IHS_HIDDeviceCaps {
     IHS_HID_CAP_ABXY = 0x00000001,
     IHS_HID_CAP_DPAD = 0x00000002,
@@ -67,54 +53,20 @@ typedef enum IHS_HIDDeviceCaps {
     IHS_HID_CAP_BACK = 0x00000080,
     IHS_HID_CAP_START = 0x00000100,
     IHS_HID_CAP_GUIDE = 0x00000200,
-    /** Any paddle at all — set for any of `,paddle1:` .. `,paddle4:`, not paddle 1 specifically. */
-    IHS_HID_CAP_PADDLES = 0x00000400,
-    /** Motion sensing. Fires with IHS_HID_CAP_GYRO; what separates the two is not established. */
-    IHS_HID_CAP_MOTION = 0x00000800,
-    /**
-     * Unnamed. Set for PS4 / PS5 pads, read by nothing. Three independent capability builders —
-     * streaming_client, streaming_client_920 and streaming_client.pi — each set it in one
-     * statement, under one predicate, as part of the same inseparable composite `0x02071800`, and
-     * no build ever splits that set. The other four bits of it became SDL capability queries, so
-     * this and IHS_HID_CAP_UNK_7 are real hardware features SDL does not model (touchpad, speaker,
-     * headphone jack, microphone and adaptive triggers all fit), with nothing to tell them apart.
-     */
-    IHS_HID_CAP_UNK_2 = 0x00001000,
-    /** `SDL.joystick.cap.rumble`. The old build used "is XInput or HIDAPI" as a stand-in for it. */
-    IHS_HID_CAP_RUMBLE = 0x00004000,
-    /** `SDL.joystick.cap.mono_led`. */
-    IHS_HID_CAP_LED = 0x00010000,
-    /** `SDL.joystick.cap.rgb_led`. Never set without IHS_HID_CAP_LED. */
-    IHS_HID_CAP_LED_RGB = 0x00020000,
-    /** `SDL_GamepadHasSensor(GYRO)`. */
-    IHS_HID_CAP_GYRO = 0x00040000,
-    /**
-     * Probably the absence of rumble, though not proved. streaming_client.pi sets it when a pad has
-     * neither rumble nor trigger rumble, and the 2022 build's "neither XInput nor HIDAPI" is the
-     * same stand-in it used, inverted, for IHS_HID_CAP_RUMBLE. Against that: streaming_client_920
-     * sets it unconditionally, which no reading of it survives. Not renamed on that conflict.
-     */
-    IHS_HID_CAP_UNK_8 = 0x00100000,
-    /** All four paddles, not paddle 3 specifically. */
-    IHS_HID_CAP_PADDLES_4 = 0x00400000,
+    IHS_HID_CAP_PADDLE_1 = 0x00000400 /*Paddle 1*/,
+    IHS_HID_CAP_UNK_1 = 0x00000800 /*Gamepad uses this: PS4, PS5*/,
+    IHS_HID_CAP_UNK_2 = 0x00001000 /*Gamepad uses this: PS4, PS5*/,
+    IHS_HID_CAP_XINPUT_OR_HIDAPI = 0x00004000 /*XInput and HIDAPI*/,
+    IHS_HID_CAP_UNK_3 = 0x00010000 /*Gamepad uses this: PS4, PS5, Xbox Elite*/,
+    IHS_HID_CAP_UNK_4 = 0x00020000 /*Gamepad uses this: PS4, PS5, Xbox Elite*/,
+    IHS_HID_CAP_UNK_5 = 0x00040000 /*Gamepad uses this: PS4, PS5*/,
+    IHS_HID_CAP_NOT_XINPUT_HIDAPI = 0x00100000 /*Not XInput and not HIDAPI?*/,
+    IHS_HID_CAP_PADDLE_3 = 0x00400000 /*Paddle 3*/,
     IHS_HID_CAP_MISC_1 = 0x00800000 /*Misc 1*/,
-    /**
-     * Unnamed. Never set by the old build; the newer one sets it only for the HORI Wireless
-     * HORIPAD For Steam (0f0d:0196 / 0f0d:01ab, SDL's k_eControllerType_HoriSteamController) with
-     * all four paddles present.
-     */
     IHS_HID_CAP_UNK_6 = 0x01000000,
-    /** Unnamed. Set for PS4 / PS5 pads, read by nothing. @see IHS_HID_CAP_UNK_2. */
-    IHS_HID_CAP_UNK_7 = 0x02000000,
+    IHS_HID_CAP_UNK_7 = 0x02000000 /*Gamepad uses this: PS4, PS5*/,
 } IHS_HIDDeviceCaps;
 #pragma clang diagnostic pop
-
-/**
- * The bits UpdateHIDDeviceInfo @ 0x21d58c ORs into whatever the enumerator reported (`orr r3,#0x3f0`
- * @ 0x21da94), for every device it announces. A provider does not need to report them.
- */
-#define IHS_HID_CAPS_ALWAYS (IHS_HID_CAP_STICKBTNS | IHS_HID_CAP_SHOULDERS | IHS_HID_CAP_TRIGGERS | \
-                             IHS_HID_CAP_BACK | IHS_HID_CAP_START | IHS_HID_CAP_GUIDE)
 
 typedef struct IHS_HIDDeviceInfo {
     /** Platform-specific device path */
@@ -126,14 +78,6 @@ typedef struct IHS_HIDDeviceInfo {
     /** Device Product ID */
     uint16_t product_id;
     uint16_t product_version;
-    /**
-     * What this device can actually do, as a mask of IHS_HIDDeviceCaps. IHS_HID_CAPS_ALWAYS is
-     * added on top before the device is announced, so a provider only reports what it knows; 0 is
-     * valid and means "nothing beyond the always-set bits", which is what the reference sends for a
-     * plain joystick (CHIDDeviceListSDL @ 0x1551bc leaves the base at 0 unless SDL recognises the
-     * device as a game controller).
-     */
-    uint32_t caps;
 } IHS_HIDDeviceInfo;
 
 typedef struct IHS_HIDDeviceClass IHS_HIDDeviceClass;

@@ -38,6 +38,11 @@ static bool HandleCAxisEvent(IHS_HIDManager *manager, const SDL_ControllerAxisEv
 
 static bool HandleSensorEvent(IHS_HIDManager *manager, const SDL_ControllerSensorEvent *event);
 
+/**
+ * Pass `states.current` on to the host. Call with the device locked.
+ */
+static void StateChanged(IHS_HIDDeviceSDL *device);
+
 bool IHS_HIDHandleSDLEvent(IHS_Session *session, const SDL_Event *event) {
     switch (event->type) {
         case SDL_CONTROLLERDEVICEADDED: {
@@ -49,28 +54,20 @@ bool IHS_HIDHandleSDLEvent(IHS_Session *session, const SDL_Event *event) {
             IHS_SessionHIDNotifyDeviceChange(session);
             return changed;
         }
+        // The handlers below only stash into the device's report holder. Flushing is left to the
+        // manager's 8 ms poll tick, so a burst of events becomes one message instead of one each —
+        // this is what Steam's CHIDDeviceReportThread does. It matters most for
+        // SDL_CONTROLLERSENSORUPDATE, which fires at the sensor rate (250-1000 Hz on a DualSense or
+        // Switch Pro) and would otherwise put an order of magnitude more control messages on the
+        // wire than the reference client. The cost is up to 8 ms of added input latency, which is
+        // the same trade the reference makes.
         case SDL_CONTROLLERBUTTONDOWN:
-        case SDL_CONTROLLERBUTTONUP: {
-            bool changed = HandleCButtonEvent(session->hidManager, &event->cbutton);
-            if (changed) {
-                IHS_SessionHIDSendReport(session);
-            }
-            return changed;
-        }
-        case SDL_CONTROLLERAXISMOTION: {
-            bool changed = HandleCAxisEvent(session->hidManager, &event->caxis);
-            if (changed) {
-                IHS_SessionHIDSendReport(session);
-            }
-            return changed;
-        }
-        case SDL_CONTROLLERSENSORUPDATE: {
-            bool changed = HandleSensorEvent(session->hidManager, &event->csensor);
-            if (changed) {
-                IHS_SessionHIDSendReport(session);
-            }
-            return changed;
-        }
+        case SDL_CONTROLLERBUTTONUP:
+            return HandleCButtonEvent(session->hidManager, &event->cbutton);
+        case SDL_CONTROLLERAXISMOTION:
+            return HandleCAxisEvent(session->hidManager, &event->caxis);
+        case SDL_CONTROLLERSENSORUPDATE:
+            return HandleSensorEvent(session->hidManager, &event->csensor);
     }
     return false;
 }
@@ -89,14 +86,15 @@ bool IHS_HIDResetSDLGameControllers(IHS_Session *session) {
         IHS_HIDDeviceLock(managed->device);
         if (IHS_HIDReportSDLClear(&device->states.current)) {
             changed = true;
-            IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                        (const uint8_t *) &device->states.current, 48);
-            device->states.previous = device->states.current;
+            StateChanged(device);
         }
         IHS_HIDDeviceUnlock(managed->device);
     }
-    free(snapshot);
+    IHS_HIDManagerReleaseSnapshot(manager, snapshot, count);
     if (changed) {
+        // Deliberately immediate rather than deferred to the tick: this is the one-shot "all inputs
+        // released" that runs when the app loses the controllers, and it must not be left sitting
+        // in a holder if the poll timer is about to stop.
         IHS_SessionHIDSendReport(session);
     }
     return true;
@@ -108,6 +106,7 @@ static bool HandleRemoveEvent(IHS_HIDManager *manager, const SDL_ControllerDevic
         return false;
     }
     IHS_HIDManagedDeviceClose(managed);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return true;
 }
 
@@ -122,11 +121,10 @@ static bool HandleCButtonEvent(IHS_HIDManager *manager, const SDL_ControllerButt
     bool changed = IHS_HIDReportSDLSetButton(&device->states.current, event->button,
                                              event->state == SDL_PRESSED);
     if (changed) {
-        IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                    (const uint8_t *) &device->states.current, 48);
-        device->states.previous = device->states.current;
+        StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return changed;
 }
 
@@ -140,11 +138,10 @@ static bool HandleCAxisEvent(IHS_HIDManager *manager, const SDL_ControllerAxisEv
     IHS_HIDDeviceLock(managed->device);
     bool changed = IHS_HIDReportSDLSetAxis(&device->states.current, event->axis, event->value);
     if (changed) {
-        IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                    (const uint8_t *) &device->states.current, 48);
-        device->states.previous = device->states.current;
+        StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return changed;
 }
 
@@ -163,10 +160,16 @@ static bool HandleSensorEvent(IHS_HIDManager *manager, const SDL_ControllerSenso
         changed = IHS_HIDReportSDLSetGyro(&device->states.current, event->data);
     }
     if (changed) {
-        IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                    (const uint8_t *) &device->states.current, 48);
-        device->states.previous = device->states.current;
+        StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return changed;
+}
+
+static void StateChanged(IHS_HIDDeviceSDL *device) {
+    IHS_HIDDeviceReportAddDelta(&device->base, (const uint8_t *) &device->states.previous,
+                                (const uint8_t *) &device->states.current, 48);
+    device->states.previous = device->states.current;
+    device->unread = !device->reporting;
 }

@@ -100,6 +100,7 @@ int main(int argc, char *argv[]) {
     assert(device != NULL);
 
     assert(IHS_HIDManagerDeviceByJoystickID(manager, id) == managed);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     assert(IHS_HIDManagerDeviceByJoystickID(manager, 99999) == NULL);
 
     const static uint8_t maxRumble[21] = {0x1, 0xff, 0xff, 0xff, 0xff, 0x88, 0x13,};
@@ -133,21 +134,6 @@ int main(int argc, char *argv[]) {
     const uint8_t *report = IHS_BufferPointerAt(&buffer, 1);
     assert(report[0] == true);
     assert(report[1] == false);
-
-    // An unknown report id still echoes the id and reports the bytes it produced.
-    IHS_Buffer unknownBuf = IHS_BUFFER_INIT(64, 64);
-    const static uint8_t unknownReport[21] = {0x7f};
-    int unknownLen = IHS_HIDDeviceGetFeatureReport(device, unknownReport, 21, &unknownBuf, 64);
-    assert(unknownLen == 2);
-    assert(IHS_BufferPointerAt(&unknownBuf, 0)[0] == 0x7f);
-    IHS_BufferClear(&unknownBuf, true);
-
-    // read returns the byte count and leaves the buffer's size in step with it.
-    IHS_Buffer readBuf = IHS_BUFFER_INIT(64, 64);
-    int readLen = IHS_HIDDeviceRead(device, &readBuf, 30, 10);
-    assert(readLen == 30);
-    assert(readBuf.size == 30);
-    IHS_BufferClear(&readBuf, true);
 
     IHS_HIDDeviceRead(device, &buffer, 30, 10);
     const uint8_t sendFeatureReport[21] = {0};

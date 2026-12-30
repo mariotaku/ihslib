@@ -54,6 +54,14 @@ typedef struct IHS_HIDDeviceSDL {
         IHS_HIDStateSDL current;
         IHS_HIDStateSDL previous;
     } states;
+    /**
+     * The host asked for input reports, so every change reaches it that way
+     */
+    bool reporting;
+    /**
+     * `states.current` has something that neither a report nor a read has told the host yet
+     */
+    bool unread;
 } IHS_HIDDeviceSDL;
 
 IHS_HIDDevice *IHS_HIDDeviceSDLCreate(IHS_HIDProvider *provider, SDL_GameController *controller, bool managed);

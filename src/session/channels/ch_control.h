@@ -31,14 +31,30 @@
 #include "session/window.h"
 #include "ihs_timer.h"
 
+#include "ihs_thread.h"
+
 #include "protobuf/remoteplay.pb-c.h"
 #include "protobuf/hiddevices.pb-c.h"
 
 typedef struct IHS_SessionChannelControl {
     IHS_SessionChannel base;
+    /**
+     * Serialises IHS_SessionChannelControlSend. Each send allocates a packet id and an encryption
+     * sequence, and the host expects the two to advance together. Control messages come from the
+     * receive loop (packet handlers, keepalive and HID poll timers), the video data channel's
+     * worker thread, and the application thread.
+     */
+    IHS_Mutex *sendLock;
     uint64_t sendEncryptSequence;
     uint64_t recvEncryptSequence;
     IHS_SessionPacketsWindow *framePacketWindow;
+    /** Last id acknowledged to the host. Only valid if \p acknowledged is set. */
+    uint16_t acknowledgedId;
+    bool acknowledged;
+    /** Newest send timestamp of the host's reliable packets, and our time when it arrived. For the ACK's body. */
+    uint32_t hostTimestamp;
+    uint32_t hostTimestampReceived;
+    bool hasHostTimestamp;
     IHS_TimerTask *keepAliveTimer;
 } IHS_SessionChannelControl;
 

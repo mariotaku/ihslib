@@ -36,6 +36,8 @@
 
 static void BaseWorker(IHS_Base *base);
 
+static void BaseUpdateSecretKey(IHS_Base *base, const uint8_t *secretKey);
+
 static bool initialized;
 
 void IHS_Init() {
@@ -57,10 +59,30 @@ void IHS_BaseInit(IHS_Base *base, const IHS_ClientConfig *config, IHS_BaseReceiv
     base->callbacks.received = recvCb;
 
     base->deviceId = config->deviceId;
-    memcpy(base->secretKey, config->secretKey, 32);
     strncpy(base->deviceName, config->deviceName ? config->deviceName : "IHSLib", sizeof(base->deviceName) - 1);
     base->deviceName[sizeof(base->deviceName) - 1] = '\0';
+    BaseUpdateSecretKey(base, config->secretKey);
+}
 
+void IHS_BaseSetSecretKey(IHS_Base *base, const uint8_t *secretKey) {
+    assert(base != NULL);
+    IHS_BaseLock(base);
+    BaseUpdateSecretKey(base, secretKey);
+    IHS_BaseUnlock(base);
+}
+
+void IHS_BaseGetSecretKey(IHS_Base *base, uint8_t *secretKey) {
+    assert(base != NULL);
+    IHS_BaseLock(base);
+    memcpy(secretKey, base->secretKey, sizeof(base->secretKey));
+    IHS_BaseUnlock(base);
+}
+
+/**
+ * The device token, SymmetricEncrypt(u64le device ID), is derived from the secret key.
+ */
+static void BaseUpdateSecretKey(IHS_Base *base, const uint8_t *secretKey) {
+    memcpy(base->secretKey, secretKey, sizeof(base->secretKey));
     uint8_t in[8];
     size_t deviceTokenLen = sizeof(base->deviceToken);
     IHS_WriteUInt64LE(in, base->deviceId);
@@ -134,6 +156,12 @@ void IHS_BaseInterruptWorker(IHS_Base *base) {
         return;
     }
     base->interrupted = true;
+    IHS_UDPSocket *socket = base->socket;
+    if (socket != NULL) {
+        // Setting the flag is not enough: the worker is parked in poll() and would otherwise sit
+        // there until the peer happened to send something.
+        IHS_UDPSocketUnblock(socket);
+    }
     IHS_BaseUnlock(base);
 }
 
@@ -174,6 +202,33 @@ void IHS_BaseUnlock(IHS_Base *base) {
     IHS_MutexUnlock(base->lock);
 }
 
+/**
+ * Milliseconds the worker may block for: until the soonest task is due, or indefinitely when there
+ * is none. Clamped at 0 so an overdue task runs on the next pass rather than being skipped.
+ */
+static int BaseNextTimeout(IHS_Base *base) {
+    uint64_t deadline = IHS_TimerNextDeadline(base->timers);
+    if (deadline == 0) {
+        return -1;
+    }
+    uint64_t now = IHS_TimerNow();
+    if (deadline <= now) {
+        return 0;
+    }
+    uint64_t remaining = deadline - now;
+    // Keep it in int range; a wait this long is indistinguishable from waiting forever.
+    return remaining > INT32_MAX ? INT32_MAX : (int) remaining;
+}
+
+static void BaseWakeup(IHS_Base *base) {
+    IHS_BaseLock(base);
+    IHS_UDPSocket *socket = base->socket;
+    if (socket != NULL) {
+        IHS_UDPSocketUnblock(socket);
+    }
+    IHS_BaseUnlock(base);
+}
+
 static void BaseWorker(IHS_Base *base) {
     assert(base != NULL);
     IHS_UDPSocket *socket = IHS_UDPSocketOpen(base->broadcast);
@@ -183,18 +238,25 @@ static void BaseWorker(IHS_Base *base) {
     if (base->callbacks.run && base->callbacks.run->initialized) {
         base->callbacks.run->initialized(base, base->callbackContexts.run);
     }
+    // Scheduling a task has to wake this loop, otherwise a task due sooner than the deadline we are
+    // currently blocked on would not run until that one expires.
+    IHS_TimerSetWakeup(base->timers, (IHS_TimerWakeupFunction *) BaseWakeup, base);
     IHS_UDPPacket recv;
     IHS_BufferInit(&recv.buffer, 2048, 2048);
     while (!base->interrupted) {
-        int ret;
-        if ((ret = IHS_UDPSocketReceive(socket, &recv)) < 0) {
+        // Block until a datagram arrives, a task falls due, or someone wakes us. No polling
+        // interval: with no pending task this waits indefinitely and costs nothing.
+        int ret = IHS_UDPSocketReceive(socket, &recv, BaseNextTimeout(base));
+        if (ret < 0) {
             break;
         }
         if (ret) {
             base->callbacks.received(base, &recv.address, &recv.buffer);
         }
         IHS_BufferClear(&recv.buffer, false);
+        IHS_TimerRunPending(base->timers);
     }
+    IHS_TimerSetWakeup(base->timers, NULL, NULL);
     IHS_BufferClear(&recv.buffer, true);
     if (base->callbacks.run && base->callbacks.run->finalized) {
         base->callbacks.run->finalized(base, base->callbackContexts.run);

@@ -78,9 +78,8 @@ void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPack
     assert(type == IHS_SessionPacketTypeUnreliable || type == IHS_SessionPacketTypeUnreliableFrag);
     IHS_MutexLock(dataCh->windowLock);
     if (!IHS_SessionPacketsWindowAdd(dataCh->window, packet)) {
-        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "%s channel items overflow! Available: %u",
-                       DataChannelName(channel->type), IHS_SessionPacketsWindowAvailable(dataCh->window));
-        IHS_SessionPacketsWindowDiscard(dataCh->window, 0);
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "%s channel lost packets, going on from packet %u",
+                       DataChannelName(channel->type), packet->header.packetId);
         IHS_SessionChannelDataLost(channel);
     }
     IHS_CondSignal(dataCh->windowCond);
@@ -91,10 +90,15 @@ void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPack
 void IHS_SessionChannelDataLost(IHS_SessionChannel *channel) {
     CStreamDataLostMsg message = CSTREAM_DATA_LOST_MSG__INIT;
     IHS_SessionPacket packet;
-    IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeUnreliable, true, IHS_PACKET_ID_NEXT);
-    IHS_BufferAppendUInt8(&packet.body, k_EStreamDataLost);
-    IHS_BufferAppendMessage(&packet.body, (const ProtobufCMessage *) &message);
-    IHS_SessionChannelQueuePacket(channel, &packet, false);
+    if (IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeUnreliable, true,
+                                           IHS_PACKET_ID_NEXT) &&
+        IHS_BufferAppendUInt8(&packet.body, k_EStreamDataLost) != 0 &&
+        IHS_BufferAppendMessage(&packet.body, (const ProtobufCMessage *) &message) ==
+        protobuf_c_message_get_packed_size((const ProtobufCMessage *) &message)) {
+        IHS_SessionChannelQueuePacket(channel, &packet, false);
+    } else {
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "No memory for data lost message");
+    }
     IHS_SessionPacketClear(&packet, true);
 }
 
@@ -114,7 +118,7 @@ size_t IHS_SessionChannelDataFrameHeaderParse(IHS_SessionDataFrameHeader *header
 static void DataThreadWorker(IHS_SessionChannelData *channel) {
     const IHS_SessionChannelDataClass *cls = (const IHS_SessionChannelDataClass *) channel->base.cls;
     IHS_SessionFrame frame;
-    IHS_BufferInit(&frame.body, 1024, 1024 * 1024);
+    IHS_BufferInit(&frame.body, 1024, IHS_SESSION_DATA_FRAME_MAX_SIZE);
     const char *channelName = DataChannelName(channel->base.type);
     IHS_SessionLog(channel->base.session, IHS_LogLevelInfo, "Data", "Starting %s channel", channelName);
     if (!cls->start((IHS_SessionChannel *) channel)) {
@@ -174,6 +178,19 @@ static void ReceivedFrame(IHS_SessionChannelData *channel, IHS_SessionFrame *fra
         hasHeader = true;
         size_t offset = IHS_SessionChannelDataFrameHeaderParse(&header, &frame->body);
         IHS_BufferOffsetBy(&frame->body, (int) offset);
+        header.sendTimestamp = frame->header.sendTimestamp;
+        header.recvTimestamp = IHS_SessionPacketTimestamp();
+        if (!IHS_SessionHostClockGetOffset(&channel->base.session->hostClock, &header.hostClockOffset)) {
+            // The host always answers before it sends data. Otherwise, count no time for the network
+            header.hostClockOffset = header.sendTimestamp - header.recvTimestamp;
+        }
+        // Close the loop on the input mark the host echoed back, as FinishInputMark @ 0x1fb364
+        // does. A frame that reflects no input carries mark 0 and is ignored.
+        IHS_SessionInputMarkEntry inputMark;
+        header.hasInputMark = IHS_SessionInputMarkFinish(&channel->base.session->inputMarks, header.inputMark,
+                                                         header.inputRecvTimestamp, header.recvTimestamp, &inputMark);
+        header.inputEventTimestamp = header.hasInputMark ? inputMark.eventTimestamp : 0;
+        header.inputSendTimestamp = header.hasInputMark ? inputMark.sendTimestamp : 0;
     }
     const IHS_SessionChannelDataClass *cls = (const IHS_SessionChannelDataClass *) channel->base.cls;
     cls->dataFrame((IHS_SessionChannel *) channel, hasHeader ? &header : NULL, &frame->body);

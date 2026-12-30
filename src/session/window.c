@@ -45,6 +45,7 @@ struct IHS_SessionPacketsWindow {
     struct {
         int pos;
         uint16_t id;
+        uint32_t sendTimestamp;
     } tail;
 };
 
@@ -55,6 +56,10 @@ static inline bool FrameItemIsUsed(const IHS_SessionWindowItem *item);
 static inline void FrameItemUsePacket(IHS_SessionWindowItem *item, IHS_SessionPacket *packet);
 
 static inline void FrameItemRecycle(IHS_SessionWindowItem *item);
+
+static inline void AdvanceHead(IHS_SessionPacketsWindow *window, int count);
+
+static void StartOver(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet);
 
 IHS_SessionPacketsWindow *IHS_SessionPacketsWindowCreate(uint16_t capacity) {
     IHS_SessionPacketsWindow *window = calloc(1, sizeof(IHS_SessionPacketsWindow));
@@ -79,6 +84,8 @@ void IHS_SessionPacketsWindowDestroy(IHS_SessionPacketsWindow *window) {
 bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet) {
     /* Calculate distance of 2 items */
     int tailOffset = window->tail.pos < 0 ? 1 : (int16_t) (packet->header.packetId - window->tail.id);
+    const bool reliable = packet->header.type == IHS_SessionPacketTypeReliable ||
+                          packet->header.type == IHS_SessionPacketTypeReliableFrag;
     /* The window holds tail.id - size + 1 to tail.id; anything at or before that start was polled
      * already. The old test let through a resend of the newest packet once everything had been
      * polled (offset 0, size 0), and of the packet just before head (offset -size). Steam resends
@@ -89,14 +96,29 @@ bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPa
      * moved the tail on and the stale copy was delivered in its place. Controller freezes on
      * 26/11 lined up with these gaps. */
     if (tailOffset <= 0 && -tailOffset >= IHS_SessionPacketsWindowSize(window)) {
+        /* Ids wrap around, so after a gap of more than 32768 packets a new one looks old. Its timestamp doesn't. */
+        if (!reliable && -tailOffset > window->capacity &&
+            (int32_t) (packet->header.sendTimestamp - window->tail.sendTimestamp) > 0) {
+            StartOver(window, packet);
+            return false;
+        }
         return true;
+    }
+    /* We never ask for unreliable packets again, so the missing ones don't come. Ignoring this packet would leave the
+     * tail where it is, and every later packet would be too far ahead as well, until the ids have wrapped around:
+     * that froze the video for up to 24 seconds. Steam has room for 16384 packets, and gives up missing ones by their
+     * age (BInsertPacket @ 0x258e68, UpdateUnreliableState @ 0x25b630). One slot stays free, because a full window
+     * can't be told from an empty one. */
+    if (!reliable && tailOffset >= (int) IHS_SessionPacketsWindowAvailable(window)) {
+        StartOver(window, packet);
+        return false;
     }
     /* Not sure why but the offset is significantly larger than window capacity. Ignore it reset */
     if (tailOffset > window->capacity) {
         return true;
     }
-    /* Large offset means overflow, abort processing and hangup */
-    if (tailOffset > (int) IHS_SessionPacketsWindowAvailable(window)) {
+    /* Doesn't fit. One slot stays free here too: a full window would read as empty, and the gap in it as received. */
+    if (tailOffset >= (int) IHS_SessionPacketsWindowAvailable(window)) {
         return false;
     }
     const int writePos = (window->tail.pos + tailOffset + window->capacity) % window->capacity;
@@ -122,41 +144,74 @@ bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPa
     if (tailOffset > 0) {
         window->tail.pos = writePos;
         window->tail.id = packet->header.packetId;
+        window->tail.sendTimestamp = packet->header.sendTimestamp;
     }
     return true;
 }
 
 bool IHS_SessionPacketsWindowPoll(IHS_SessionPacketsWindow *window, IHS_SessionFrame *frame) {
-    uint16_t size = IHS_SessionPacketsWindowSize(window);
-    if (size == 0) {
-        return false;
-    }
-    assert(window->head.pos >= 0);
-    IHS_SessionWindowItem *head = &window->data[window->head.pos % window->capacity];
-
-    /* Must start from packet head */
-    if (!FrameItemIsHead(head)) {
-        return false;
-    }
-
-    /* Must have size enough for all fragments */
-    int packetsCount = 1 + head->header.fragmentId;
-    if (size < packetsCount) {
-        return false;
-    }
-
-    size_t frameBodyLen = 0;
-    for (int i = window->head.pos, j = window->head.pos + packetsCount; i < j; i++) {
-        /* The array is sparse, must collect all fragments */
-        const IHS_SessionWindowItem *item = &window->data[i % window->capacity];
-        if (!FrameItemIsUsed(item)) {
+    uint16_t size;
+    IHS_SessionWindowItem *head;
+    int packetsCount;
+    size_t frameBodyLen;
+    /*
+     * Loops only to skip malformed heads and frames that don't fit. Every iteration either leaves or consumes at least
+     * one slot, so it is bounded by the window size.
+     */
+    for (;;) {
+        size = IHS_SessionPacketsWindowSize(window);
+        if (size == 0) {
             return false;
         }
-        frameBodyLen += item->body.size;
-    }
-    frame->header = head->header;
-    IHS_BufferEnsureMaxSize(&frame->body, frameBodyLen);
+        assert(window->head.pos >= 0);
+        head = &window->data[window->head.pos % window->capacity];
 
+        /* Must start from packet head */
+        if (!FrameItemIsHead(head)) {
+            return false;
+        }
+
+        /*
+         * fragmentId is signed and comes straight off the wire with no validation, so a corrupt or
+         * hostile datagram can make this zero or negative. Both are fatal if trusted: a count of 0
+         * leaves head.pos where it is while still reporting a frame, which spins the data thread
+         * forever, and a negative count drives head.pos below zero into an out-of-bounds index.
+         * Drop the head and carry on; the channel notices the gap through its own sequence check
+         * and asks for a keyframe.
+         */
+        packetsCount = 1 + head->header.fragmentId;
+        if (packetsCount <= 0) {
+            FrameItemRecycle(head);
+            AdvanceHead(window, 1);
+            continue;
+        }
+
+        /* Must have size enough for all fragments */
+        if (size < packetsCount) {
+            return false;
+        }
+
+        frameBodyLen = 0;
+        for (int i = window->head.pos, j = window->head.pos + packetsCount; i < j; i++) {
+            /* The array is sparse, must collect all fragments */
+            const IHS_SessionWindowItem *item = &window->data[i % window->capacity];
+            if (!FrameItemIsUsed(item)) {
+                return false;
+            }
+            frameBodyLen += item->body.size;
+        }
+        if (IHS_BufferEnsureMaxSize(&frame->body, frameBodyLen)) {
+            break;
+        }
+
+        /* The frame can never be delivered, and would hold up every frame behind it: drop it whole */
+        for (int i = window->head.pos, j = window->head.pos + packetsCount; i < j; i++) {
+            FrameItemRecycle(&window->data[i % window->capacity]);
+        }
+        AdvanceHead(window, packetsCount);
+    }
+
+    frame->header = head->header;
     for (int i = window->head.pos, j = window->head.pos + packetsCount; i < j; i++) {
         IHS_SessionWindowItem *item = &window->data[i % window->capacity];
         IHS_BufferAppend(&frame->body, &item->body);
@@ -166,10 +221,7 @@ bool IHS_SessionPacketsWindowPoll(IHS_SessionPacketsWindow *window, IHS_SessionF
     }
     assert(frame->body.size == frameBodyLen);
 
-    window->head.pos = window->head.pos + packetsCount;
-    if (window->head.pos > window->capacity) {
-        window->head.pos = window->head.pos % window->capacity;
-    }
+    AdvanceHead(window, packetsCount);
     return true;
 }
 
@@ -212,6 +264,26 @@ uint16_t IHS_SessionPacketsWindowDiscard(IHS_SessionPacketsWindow *window, uint3
 
 void IHS_SessionPacketsWindowReleaseFrame(IHS_SessionFrame *frame) {
     IHS_SessionFrameClear(frame, false);
+}
+
+void IHS_SessionPacketsWindowExpect(IHS_SessionPacketsWindow *window, uint16_t firstId) {
+    assert(window->tail.pos < 0);
+    /* Empty, with the next packet going into the first slot */
+    window->head.pos = window->capacity;
+    window->tail.pos = window->capacity - 1;
+    window->tail.id = (uint16_t) (firstId - 1);
+}
+
+uint16_t IHS_SessionPacketsWindowLastInOrder(const IHS_SessionPacketsWindow *window) {
+    uint16_t size = IHS_SessionPacketsWindowSize(window);
+    uint16_t last = (uint16_t) (window->tail.id - size);
+    for (int i = window->head.pos, j = window->head.pos + size; i < j; i++) {
+        if (!FrameItemIsUsed(&window->data[i % window->capacity])) {
+            break;
+        }
+        last++;
+    }
+    return last;
 }
 
 uint16_t IHS_SessionPacketsWindowAvailable(const IHS_SessionPacketsWindow *window) {
@@ -265,4 +337,24 @@ static inline void FrameItemUsePacket(IHS_SessionWindowItem *item, IHS_SessionPa
 static inline void FrameItemRecycle(IHS_SessionWindowItem *item) {
     IHS_BufferClear(&item->body, true);
     memset(item, 0, sizeof(IHS_SessionWindowItem));
+}
+
+static inline void AdvanceHead(IHS_SessionPacketsWindow *window, int count) {
+    window->head.pos = window->head.pos + count;
+    if (window->head.pos > window->capacity) {
+        window->head.pos = window->head.pos % window->capacity;
+    }
+}
+
+static void StartOver(IHS_SessionPacketsWindow *window, IHS_SessionPacket *packet) {
+    for (int i = 0; i < window->capacity; i++) {
+        if (FrameItemIsUsed(&window->data[i])) {
+            FrameItemRecycle(&window->data[i]);
+        }
+    }
+    window->head.pos = 0;
+    window->tail.pos = 0;
+    window->tail.id = packet->header.packetId;
+    window->tail.sendTimestamp = packet->header.sendTimestamp;
+    FrameItemUsePacket(&window->data[0], packet);
 }

@@ -88,6 +88,7 @@ typedef struct IHS_FrameStatsAggregator {
     uint16_t lastDisplayedFrameId;
     uint32_t lastFrameTimestamp;    /* event 18 of the previous *completed* frame */
     bool fullReporting;             /* mirrors CStreamClient::sendFullFrameStats */
+    bool appReporting;              /* the application has reported a frame outcome */
 } IHS_FrameStatsAggregator;
 
 IHS_FrameStatsAggregator *IHS_FrameStatsAggregatorCreate(void);
@@ -95,6 +96,13 @@ IHS_FrameStatsAggregator *IHS_FrameStatsAggregatorCreate(void);
 void IHS_FrameStatsAggregatorDestroy(IHS_FrameStatsAggregator *agg);
 
 void IHS_FrameStatsAggregatorSetFullReporting(IHS_FrameStatsAggregator *agg, bool enabled);
+
+/**
+ * True once the application has reported the outcome of any frame. From then on its
+ * reports are what the host gets, instead of what the video channel observed by itself.
+ * It never goes back to false: mixing the two would report frames twice.
+ */
+bool IHS_FrameStatsAggregatorIsAppReporting(IHS_FrameStatsAggregator *agg);
 
 /**
  * Record one of the four app-driven events (DecodeBegin/DecodeEnd/UploadBegin/UploadEnd).

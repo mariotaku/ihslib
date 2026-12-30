@@ -27,6 +27,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 #include "ihs_buffer.h"
 #include "ihs_arraylist.h"
@@ -54,27 +55,40 @@ typedef struct IHS_HIDReportHolder {
      */
     IHS_ArrayList reportItems;
     /**
-     * List of (CHIDDeviceInputReport*).
+     * List of (CHIDDeviceInputReport*). Rebound by GetMessage: reportItems reallocates as it
+     * grows, so a pointer taken at Add time goes stale.
      */
     IHS_ArrayList reportPointers;
+    /**
+     * Per-item offset (size_t) into dataBuffer. dataBuffer reallocates too, so the report data
+     * pointers are bound to it only at GetMessage time.
+     */
+    IHS_ArrayList reportOffsets;
     /**
      * Data length for single report item. Will be used for delta calculation, etc.
      */
     size_t reportLength;
     /**
-     * Last raw input state actually flushed to the wire. Used for identical-state dedup
-     * (mirrors CHIDDeviceReportGenerator::SendBuffer's memcmp(buf, lastBuffer) drop).
+     * Last raw input state actually flushed to the wire. Used for identical-state dedup while
+     * nothing is pending (mirrors CHIDDeviceReportGenerator::SendBuffer's memcmp(buf, lastBuffer) drop).
      * Allocated lazily on the first AddDelta/AddFull call.
      */
     uint8_t *lastSent;
     size_t lastSentLen;
     /**
-     * Most recent raw state passed to AddDelta/AddFull since the last send. Promoted to
-     * lastSent by ResetMessage after a successful send.
+     * Most recent raw state passed to AddDelta/AddFull since the last send. The dedup compares
+     * with this one first. Promoted to lastSent by ResetMessage after a successful send.
      */
     uint8_t *pendingCurrent;
     size_t pendingCurrentLen;
     size_t bufferCapacity;
+    /**
+     * Set when the host asked for a full report, cleared only once one is actually appended.
+     * While set, the identical-state dedup must not drop and delta encoding must not be used —
+     * mirrors CHIDDeviceReportGenerator's fullReportUnsent latch (RequestFullReport @ 0x20c840,
+     * cleared in the set_full_report branch of SendBuffer @ 0x2454ec).
+     */
+    bool fullReportPending;
 } IHS_HIDReportHolder;
 
 void IHS_HIDReportHolderInit(IHS_HIDReportHolder *holder, uint32_t deviceId);
@@ -82,6 +96,12 @@ void IHS_HIDReportHolderInit(IHS_HIDReportHolder *holder, uint32_t deviceId);
 void IHS_HIDReportHolderDeinit(IHS_HIDReportHolder *holder);
 
 void IHS_HIDReportHolderSetReportLength(IHS_HIDReportHolder *holder, size_t reportLen);
+
+/**
+ * Latch a full-report request. The next appended report will be a full one, and the identical-state
+ * dedup will not swallow it.
+ */
+void IHS_HIDReportHolderRequestFullReport(IHS_HIDReportHolder *holder);
 
 void IHS_HIDReportHolderAddFull(IHS_HIDReportHolder *holder, const uint8_t *current, size_t len);
 

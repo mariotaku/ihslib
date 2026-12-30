@@ -36,6 +36,22 @@ typedef struct IHS_SessionDataFrameHeader {
     uint32_t timestamp;
     uint16_t inputMark;
     uint32_t inputRecvTimestamp;
+    /*
+     * Not on the wire — filled in by ReceivedFrame for the frame statistics, which need the send
+     * and receive instants RecordFrameReceived @ 0x1faac4 records as events 12 and 13, plus the
+     * input mark ring entry it resolves through FinishInputMark @ 0x1fb364 (events 0 and 1).
+     */
+    uint32_t sendTimestamp;
+    uint32_t recvTimestamp;
+    /**
+     * Subtract it from the times the host took (timestamp, inputRecvTimestamp and sendTimestamp) to compare them with
+     * ours. OnDataPacket @ 0x1ff804 does that for all of them right away. Here they stay as they are, as differences
+     * between them must not change when the offset does.
+     */
+    uint32_t hostClockOffset;
+    bool hasInputMark;
+    uint32_t inputEventTimestamp;
+    uint32_t inputSendTimestamp;
 } IHS_SessionDataFrameHeader;
 
 typedef struct IHS_SessionChannelData {
@@ -62,6 +78,12 @@ typedef struct IHS_SessionChannelDataClass {
 } IHS_SessionChannelDataClass;
 
 #define IHS_SESSION_DATA_FRAME_HEADER_SIZE 12
+
+/**
+ * Largest frame a data channel accepts, which bounds what a host can make us allocate. Applies to each piece the host
+ * sends and to the video frame assembled from them, because a keyframe can come as a single piece.
+ */
+#define IHS_SESSION_DATA_FRAME_MAX_SIZE (8 * 1024 * 1024)
 
 IHS_SessionChannel *IHS_SessionChannelDataCreate(const IHS_SessionChannelDataClass *cls, IHS_Session *session,
                                                  IHS_SessionChannelType type, IHS_SessionChannelId id,
