@@ -257,17 +257,19 @@ bool IHS_SessionHIDNotifyDeviceChange(IHS_Session *session) {
     for (int pi = 0, ps = (int) manager->providers.size; pi < ps; pi++) {
         IHS_HIDProvider *provider = *((IHS_HIDProvider **) IHS_ArrayListGet(&manager->providers, pi));
         IHS_Enumeration *e = IHS_HIDProviderEnumerateDevices(provider);
-        size_t numDevices = IHS_EnumerationCount(e);
-        if (numDevices != 0) {
-            allDevices = realloc(allDevices, (numAllDevices + numDevices) * sizeof(CHIDDeviceInfo));
-            for (IHS_EnumerationReset(e); !IHS_EnumerationEnded(e); IHS_EnumerationNext(e)) {
-                IHS_HIDDeviceInfo hid = { NULL };
-                IHS_HIDProviderDeviceInfo(provider, e, &hid);
-                InfoFromHID(&allDevices[numAllDevices], &hid);
-                IHS_SessionLog(session, IHS_LogLevelDebug, "HID", "Device found: %s, id=%04x:%04x, name=%s", hid.path,
-                               hid.vendor_id, hid.product_id, hid.product_string);
-                numAllDevices++;
+        for (IHS_EnumerationReset(e); !IHS_EnumerationEnded(e); IHS_EnumerationNext(e)) {
+            IHS_HIDDeviceInfo hid = { NULL };
+            IHS_HIDProviderDeviceInfo(provider, e, &hid);
+            if (hid.path == NULL) {
+                // Unplugged just now
+                continue;
             }
+            // Make room for one at a time. The number of devices can change while they're listed.
+            allDevices = realloc(allDevices, (numAllDevices + 1) * sizeof(CHIDDeviceInfo));
+            InfoFromHID(&allDevices[numAllDevices], &hid);
+            IHS_SessionLog(session, IHS_LogLevelDebug, "HID", "Device found: %s, id=%04x:%04x, name=%s", hid.path,
+                           hid.vendor_id, hid.product_id, hid.product_string);
+            numAllDevices++;
         }
         IHS_EnumerationFree(e);
     }
