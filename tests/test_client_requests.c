@@ -19,6 +19,7 @@
 #include <arpa/inet.h>
 #include <assert.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -582,6 +583,101 @@ static void test_discover_at(void) {
     close(host.fd);
 }
 
+/** Set together with the callbacks, which check that they get their own */
+static int contexts[2];
+static atomic_int called[2];
+
+static void ContextExpecting(int i, void *context) {
+    assert(context == &contexts[i]);
+    called[i]++;
+}
+
+static void OnDiscovered0(IHS_Client *client, const IHS_HostInfo *info, void *context) {
+    (void) client;
+    (void) info;
+    ContextExpecting(0, context);
+}
+
+static void OnDiscovered1(IHS_Client *client, const IHS_HostInfo *info, void *context) {
+    (void) client;
+    (void) info;
+    ContextExpecting(1, context);
+}
+
+static void OnProgress0(IHS_Client *client, const IHS_HostInfo *info, void *context) {
+    OnDiscovered0(client, info, context);
+}
+
+static void OnProgress1(IHS_Client *client, const IHS_HostInfo *info, void *context) {
+    OnDiscovered1(client, info, context);
+}
+
+static void OnPairingFailed0(IHS_Client *client, const IHS_HostInfo *info, IHS_AuthorizationResult result,
+                             void *context) {
+    (void) result;
+    OnDiscovered0(client, info, context);
+}
+
+static void OnPairingFailed1(IHS_Client *client, const IHS_HostInfo *info, IHS_AuthorizationResult result,
+                             void *context) {
+    (void) result;
+    OnDiscovered1(client, info, context);
+}
+
+static void OnLog(IHS_LogLevel level, const char *tag, const char *message) {
+    (void) level;
+    (void) tag;
+    (void) message;
+}
+
+typedef struct AnswerThread {
+    Host *host;
+    uint32_t requestId;
+    atomic_bool stop;
+} AnswerThread;
+
+static void AnswerThreadRun(AnswerThread *thread) {
+    CMsgRemoteClientBroadcastStatus status = CMSG_REMOTE_CLIENT_BROADCAST_STATUS__INIT;
+    status.hostname = "fake host";
+    while (!thread->stop) {
+        HostSend(thread->host, k_ERemoteClientBroadcastMsgStatus, (const ProtobufCMessage *) &status);
+        HostSendResult(thread->host, thread->requestId, k_ERemoteDeviceStreamingInProgress);
+        HostSendPairingResult(thread->host, k_ERemoteDeviceAuthorizationInProgress);
+        usleep(20);
+    }
+}
+
+/** The host answers while the application changes its callbacks and its log function. */
+static void test_changing_callbacks(void) {
+    static const IHS_ClientDiscoveryCallbacks discovery[2] = {{OnDiscovered0}, {OnDiscovered1}};
+    static const IHS_ClientStreamingCallbacks streaming[2] = {{.progress = OnProgress0}, {.progress = OnProgress1}};
+    static const IHS_ClientAuthorizationCallbacks pairing[2] = {
+            {.progress = OnProgress0, .failed = OnPairingFailed0}, {.progress = OnProgress1, .failed = OnPairingFailed1}};
+    Host host;
+    IHS_HostInfo info;
+    assert(HostOpen(&host, 0, &info));
+    IHS_Client *client = IHS_ClientCreate(&config);
+    const IHS_StreamingRequest request = {.streamingEnable = {true, true, true}, .audioChannelCount = 2};
+    assert(IHS_ClientStreamingRequest(client, &info, &request));
+    AnswerThread answers = {.host = &host, .requestId = HostReceiveStreamingRequest(&host)};
+    assert(IHS_ClientAuthorizationRequest(client, &info, "1234"));
+    IHS_Thread *thread = IHS_ThreadCreate((IHS_ThreadFunction *) AnswerThreadRun, "Answers", &answers);
+
+    for (int i = 0; called[0] < 1000 || called[1] < 1000; i ^= 1) {
+        IHS_ClientSetDiscoveryCallbacks(client, &discovery[i], &contexts[i]);
+        IHS_ClientSetStreamingCallbacks(client, &streaming[i], &contexts[i]);
+        IHS_ClientSetAuthorizationCallbacks(client, &pairing[i], &contexts[i]);
+        IHS_ClientSetLogFunction(client, i == 0 ? OnLog : NULL);
+    }
+
+    answers.stop = true;
+    IHS_ThreadJoin(thread);
+    IHS_ClientStop(client);
+    IHS_ClientThreadedJoin(client);
+    IHS_ClientDestroy(client);
+    close(host.fd);
+}
+
 int main(void) {
     /* A result that never arrives would hang the test; let the alarm end it then. */
     alarm(40);
@@ -604,6 +700,7 @@ int main(void) {
     test_pairing_known_universe(IHS_SteamUniverseInternal);
     test_pairing_known_universe(IHS_SteamUniverseDev);
     test_discover_at();
+    test_changing_callbacks();
     IHS_Quit();
     printf("client request tests OK\n");
     return 0;

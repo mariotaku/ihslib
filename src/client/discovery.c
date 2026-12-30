@@ -103,8 +103,10 @@ void IHS_ClientDiscoveryCallback(IHS_Client *client, const IHS_SocketAddress *ad
         info.gamesRunning = status->games_running;
         strncpy(info.hostname, status->hostname, sizeof(info.hostname) - 1);
         info.hostname[sizeof(info.hostname) - 1] = '\0';
-        if (client->callbacks.discovery && client->callbacks.discovery->discovered) {
-            client->callbacks.discovery->discovered(client, &info, client->callbackContexts.discovery);
+        void *context;
+        const IHS_ClientDiscoveryCallbacks *callbacks = IHS_ClientGetDiscoveryCallbacks(client, &context);
+        if (callbacks && callbacks->discovered) {
+            callbacks->discovered(client, &info, context);
         }
     }
 }

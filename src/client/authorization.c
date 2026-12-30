@@ -142,22 +142,22 @@ void IHS_ClientAuthorizationCallback(IHS_Client *client, const IHS_SocketAddress
         AuthorizationRequestRelease(state);
         return;
     }
+    void *context;
+    const IHS_ClientAuthorizationCallbacks *callbacks = IHS_ClientGetAuthorizationCallbacks(client, &context);
     switch (resp->result) {
         case k_ERemoteDeviceAuthorizationInProgress:
-            if (client->callbacks.authorization && client->callbacks.authorization->progress) {
-                client->callbacks.authorization->progress(client, &state->host, client->callbackContexts.authorization);
+            if (callbacks && callbacks->progress) {
+                callbacks->progress(client, &state->host, context);
             }
             return;
         case k_ERemoteDeviceAuthorizationSuccess:
-            if (client->callbacks.authorization && client->callbacks.authorization->success) {
-                client->callbacks.authorization->success(client, &state->host, resp->steamid,
-                                                         client->callbackContexts.authorization);
+            if (callbacks && callbacks->success) {
+                callbacks->success(client, &state->host, resp->steamid, context);
             }
             break;
         default:
-            if (client->callbacks.authorization && client->callbacks.authorization->failed) {
-                client->callbacks.authorization->failed(client, &state->host, (IHS_AuthorizationResult) resp->result,
-                                                        client->callbackContexts.authorization);
+            if (callbacks && callbacks->failed) {
+                callbacks->failed(client, &state->host, (IHS_AuthorizationResult) resp->result, context);
             }
             break;
     }
@@ -271,21 +271,21 @@ static void AuthorizationKeyExchange(IHS_Client *client, IHS_AuthorizationState 
     IHS_ClientSend(client, state->host.address, k_ERemoteDeviceAuthorizationConfirmed,
                    (ProtobufCMessage *) &confirmed);
 
+    void *context;
+    const IHS_ClientAuthorizationCallbacks *callbacks = IHS_ClientGetAuthorizationCallbacks(client, &context);
     if (!ok) {
         IHS_ClientLog(client, IHS_LogLevelWarn, "Client", "Key exchange with host %s failed (wrong PIN?)",
                       state->host.hostname);
-        if (client->callbacks.authorization && client->callbacks.authorization->failed) {
-            client->callbacks.authorization->failed(client, &state->host, IHS_AuthorizationDenied,
-                                                    client->callbackContexts.authorization);
+        if (callbacks && callbacks->failed) {
+            callbacks->failed(client, &state->host, IHS_AuthorizationDenied, context);
         }
         return;
     }
 
     IHS_BaseSetSecretKey(&client->base, secretKey);
     memset(secretKey, 0, sizeof(secretKey));
-    if (client->callbacks.authorization && client->callbacks.authorization->success) {
-        client->callbacks.authorization->success(client, &state->host, resp->steamid,
-                                                 client->callbackContexts.authorization);
+    if (callbacks && callbacks->success) {
+        callbacks->success(client, &state->host, resp->steamid, context);
     }
 }
 

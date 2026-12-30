@@ -140,6 +140,10 @@ void IHS_ClientThreadedJoin(IHS_Client *client);
 
 void IHS_ClientDestroy(IHS_Client *client);
 
+/**
+ * Callbacks can be changed at any time, also from within one. The client's thread may just be running one of the old
+ * callbacks, so stop the client before freeing the old context.
+ */
 void IHS_ClientSetDiscoveryCallbacks(IHS_Client *client, const IHS_ClientDiscoveryCallbacks *callbacks, void *context);
 
 void IHS_ClientSetAuthorizationCallbacks(IHS_Client *client, const IHS_ClientAuthorizationCallbacks *callbacks,

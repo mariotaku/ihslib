@@ -108,19 +108,49 @@ void IHS_ClientDestroy(IHS_Client *client) {
 }
 
 void IHS_ClientSetDiscoveryCallbacks(IHS_Client *client, const IHS_ClientDiscoveryCallbacks *callbacks, void *context) {
+    IHS_BaseLock(&client->base);
     client->callbacks.discovery = callbacks;
     client->callbackContexts.discovery = context;
+    IHS_BaseUnlock(&client->base);
+}
+
+const IHS_ClientDiscoveryCallbacks *IHS_ClientGetDiscoveryCallbacks(IHS_Client *client, void **context) {
+    IHS_BaseLock(&client->base);
+    const IHS_ClientDiscoveryCallbacks *callbacks = client->callbacks.discovery;
+    *context = client->callbackContexts.discovery;
+    IHS_BaseUnlock(&client->base);
+    return callbacks;
 }
 
 void IHS_ClientSetAuthorizationCallbacks(IHS_Client *client, const IHS_ClientAuthorizationCallbacks *callbacks,
                                          void *context) {
+    IHS_BaseLock(&client->base);
     client->callbacks.authorization = callbacks;
     client->callbackContexts.authorization = context;
+    IHS_BaseUnlock(&client->base);
+}
+
+const IHS_ClientAuthorizationCallbacks *IHS_ClientGetAuthorizationCallbacks(IHS_Client *client, void **context) {
+    IHS_BaseLock(&client->base);
+    const IHS_ClientAuthorizationCallbacks *callbacks = client->callbacks.authorization;
+    *context = client->callbackContexts.authorization;
+    IHS_BaseUnlock(&client->base);
+    return callbacks;
 }
 
 void IHS_ClientSetStreamingCallbacks(IHS_Client *client, const IHS_ClientStreamingCallbacks *callbacks, void *context) {
+    IHS_BaseLock(&client->base);
     client->callbacks.streaming = callbacks;
     client->callbackContexts.streaming = context;
+    IHS_BaseUnlock(&client->base);
+}
+
+const IHS_ClientStreamingCallbacks *IHS_ClientGetStreamingCallbacks(IHS_Client *client, void **context) {
+    IHS_BaseLock(&client->base);
+    const IHS_ClientStreamingCallbacks *callbacks = client->callbacks.streaming;
+    *context = client->callbackContexts.streaming;
+    IHS_BaseUnlock(&client->base);
+    return callbacks;
 }
 
 const char *IHS_ClientError(IHS_Client *client) {

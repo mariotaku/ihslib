@@ -56,7 +56,8 @@ struct IHS_Base {
     uint8_t deviceToken[32];
 
     struct {
-        IHS_LogFunction *log;
+        /** Atomic, as the worker may log at any time, with or without the lock */
+        IHS_LogFunction *_Atomic log;
         IHS_BaseReceivedFunction *received;
         const IHS_BaseRunCallbacks *run;
     } callbacks;
