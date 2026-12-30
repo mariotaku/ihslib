@@ -544,7 +544,69 @@ int main(void) {
     }
     assert(featureReportAttempts == 50);
     AssertQueueEmpty(session);
+
+    // A newer report must not overtake one that waits, even if the device would take it right away:
+    // the older one would replace it afterwards.
+    static const uint8_t newerData[] = {0x0F, 0x11, 0x22, 0x33};
+    // Once the device is ready before the newer one comes, once only while the older one is retried.
+    for (int refusals = 1; refusals <= 2; refusals++) {
+        featureReportFailuresLeft = refusals;
+        featureReportAttempts = 0;
+        memset(featureReportSeen, 0, sizeof(featureReportSeen));
+        SendFeatureReport(control, deviceId, 44, featureData, sizeof(featureData));
+        SendFeatureReport(control, deviceId, 45, newerData, sizeof(newerData));
+        for (int i = 0; i < 8 && featureReportAttempts < refusals + 2; i++) {
+            PumpPollTick(session);
+        }
+        // The older one until it was taken, and only then the newer one
+        assert(featureReportAttempts == refusals + 2);
+        assert(memcmp(featureReportSeen, newerData, sizeof(newerData)) == 0);
+    }
+
+    // A device that refuses everything must not collect reports without end. The newest ones stay.
+    featureReportFailuresLeft = 1000;
+    for (int i = 0; i < 200; i++) {
+        SendFeatureReport(control, deviceId, 100 + i, i < 199 ? featureData : newerData, sizeof(newerData));
+    }
+    assert(session->hidManager->featureReports.size == 32);
     featureReportFailuresLeft = 0;
+    memset(featureReportSeen, 0, sizeof(featureReportSeen));
+    for (int i = 0; i < 8 && session->hidManager->featureReports.size > 0; i++) {
+        PumpPollTick(session);
+    }
+    assert(memcmp(featureReportSeen, newerData, sizeof(newerData)) == 0);
+
+    // Nothing to send is still a report, and the retry has to keep it too.
+    featureReportFailuresLeft = 1;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, deviceId, 46, NULL, 0);
+    for (int i = 0; i < 8 && featureReportAttempts < 2; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 2);
+
+    // Closing the device ends its retries.
+    featureReportFailuresLeft = 1000;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, deviceId, 47, featureData, sizeof(featureData));
+    IHS_HIDManagedDevice *other = IHS_HIDManagerOpenDevice(session->hidManager, "test://1");
+    assert(other != NULL);
+    uint32_t otherId = other->id;
+    SendFeatureReport(control, otherId, 48, featureData, sizeof(featureData));
+    assert(featureReportAttempts == 2);
+    IHS_HIDManagedDeviceClose(other);
+    chidmessage_from_remote__free_unpacked(TakeFromRemote(session), NULL);
+    for (int i = 0; i < 200 && featureReportAttempts < 51; i++) {
+        PumpPollTick(session);
+    }
+    for (int i = 0; i < 4; i++) {
+        PumpPollTick(session);
+    }
+    // 50 for the open device, 1 for the closed one
+    assert(featureReportAttempts == 51);
+
+    // Left waiting for IHS_SessionDestroy to free
+    SendFeatureReport(control, deviceId, 49, featureData, sizeof(featureData));
 
     IHS_HIDManagedDeviceClose(managed);
     IHS_HIDManagerRemoveProvider(session->hidManager, provider);

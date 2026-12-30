@@ -37,6 +37,8 @@
 /** OnRemoteHIDMessage @ 0x228a64 case 6: ThreadSleep(2) between attempts, 50 attempts in total. */
 #define FEATURE_REPORT_RETRY_INTERVAL_MS 2u
 #define FEATURE_REPORT_MAX_ATTEMPTS 50
+/** Not from the reference, where a refused report holds up everything behind it instead. */
+#define FEATURE_REPORT_MAX_WAITING 32
 
 /** One feature report the device refused, kept until it takes it or the attempts run out. */
 typedef struct IHS_HIDFeatureReport {
@@ -49,6 +51,13 @@ typedef struct IHS_HIDFeatureReport {
 static uint64_t HIDPollTick(int runCount, void *context);
 
 static uint64_t FeatureReportRetryTick(int runCount, void *context);
+
+/**
+ * @return True if one of the first `count` waiting reports is for this device
+ */
+static bool IsFeatureReportWaiting(IHS_HIDManager *manager, uint32_t deviceId, size_t count);
+
+static void RemoveFeatureReport(IHS_HIDManager *manager, size_t index);
 
 /**
  * @return The device's return value, or 0 if the device is gone — a closed device is not a failure
@@ -247,21 +256,30 @@ void IHS_HIDManagerMarkReportsPending(IHS_HIDManager *manager) {
 
 void IHS_HIDManagerSendFeatureReport(IHS_HIDManager *manager, uint32_t deviceId, const uint8_t *data,
                                      size_t dataLen) {
+    // If one for this device waits already, this one goes behind it. Otherwise the device could take
+    // the newer report now and the older one later.
+    bool waiting = IsFeatureReportWaiting(manager, deviceId, manager->featureReports.size);
     // The reference sleeps *after* a failed attempt, never before the first one, so the common case
     // where the device takes the report costs nothing.
-    if (TrySendFeatureReport(manager, deviceId, data, dataLen) >= 0) {
+    if (!waiting && TrySendFeatureReport(manager, deviceId, data, dataLen) >= 0) {
         return;
     }
     IHS_HIDFeatureReport pending = {
             .deviceId = deviceId,
-            .data = malloc(dataLen),
+            .data = malloc(dataLen > 0 ? dataLen : 1),
             .dataLen = dataLen,
-            .attempts = 1,
+            .attempts = waiting ? 0 : 1,
     };
     if (pending.data == NULL) {
         return;
     }
-    memcpy(pending.data, data, dataLen);
+    if (dataLen > 0) {
+        memcpy(pending.data, data, dataLen);
+    }
+    if (manager->featureReports.size >= FEATURE_REPORT_MAX_WAITING) {
+        IHS_SessionLog(manager->session, IHS_LogLevelDebug, "HID", "Too many refused feature reports, drop the oldest");
+        RemoveFeatureReport(manager, 0);
+    }
     IHS_ArrayListAppend(&manager->featureReports, &pending);
     if (manager->featureRetryTimer == NULL) {
         manager->featureRetryTimer = IHS_TimerTaskStart(manager->session->base.timers, FeatureReportRetryTick, NULL,
@@ -269,15 +287,27 @@ void IHS_HIDManagerSendFeatureReport(IHS_HIDManager *manager, uint32_t deviceId,
     }
 }
 
+static bool IsFeatureReportWaiting(IHS_HIDManager *manager, uint32_t deviceId, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const IHS_HIDFeatureReport *pending = IHS_ArrayListGet(&manager->featureReports, i);
+        if (pending->deviceId == deviceId) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void RemoveFeatureReport(IHS_HIDManager *manager, size_t index) {
+    free(((IHS_HIDFeatureReport *) IHS_ArrayListGet(&manager->featureReports, index))->data);
+    IHS_ArrayListRemove(&manager->featureReports, index);
+}
+
 static int TrySendFeatureReport(IHS_HIDManager *manager, uint32_t deviceId, const uint8_t *data, size_t dataLen) {
     IHS_HIDManagedDevice *managed = IHS_HIDManagerFindDeviceByID(manager, deviceId);
     if (managed == NULL) {
         return 0;
     }
-    IHS_HIDDeviceLock(managed->device);
-    int result = IHS_HIDDeviceSendFeatureReport(managed->device, data, dataLen);
-    IHS_HIDDeviceUnlock(managed->device);
-    return result;
+    return IHS_HIDDeviceSendFeatureReport(managed->device, data, dataLen);
 }
 
 static uint64_t FeatureReportRetryTick(int runCount, void *context) {
@@ -285,6 +315,11 @@ static uint64_t FeatureReportRetryTick(int runCount, void *context) {
     IHS_HIDManager *manager = context;
     for (size_t i = 0; i < manager->featureReports.size;) {
         IHS_HIDFeatureReport *pending = IHS_ArrayListGet(&manager->featureReports, i);
+        if (IsFeatureReportWaiting(manager, pending->deviceId, i)) {
+            // An older one was refused in this run, so it's not this one's turn yet
+            i += 1;
+            continue;
+        }
         int result = TrySendFeatureReport(manager, pending->deviceId, pending->data, pending->dataLen);
         pending->attempts += 1;
         if (result < 0 && pending->attempts < FEATURE_REPORT_MAX_ATTEMPTS) {
@@ -296,8 +331,7 @@ static uint64_t FeatureReportRetryTick(int runCount, void *context) {
                            "SendFeatureReport(id=%u) failed after %d attempts: %d", pending->deviceId,
                            pending->attempts, result);
         }
-        free(pending->data);
-        IHS_ArrayListRemove(&manager->featureReports, i);
+        RemoveFeatureReport(manager, i);
     }
     if (manager->featureReports.size == 0) {
         // Returning 0 ends the task; clear the handle first so the next failure starts a new one.

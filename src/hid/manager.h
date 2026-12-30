@@ -70,7 +70,7 @@ struct IHS_HIDManager {
      * send_feature_report 50 times 2 ms apart (OnRemoteHIDMessage @ 0x228a64 case 6) — but it does
      * so with a blocking sleep on its socket receive thread, and ihslib's equivalent thread also
      * drives every timer, so sleeping there would stall the whole session for up to 100 ms.
-     * The retries are queued here and driven by `featureRetryTimer` instead.
+     * The retries are queued here, oldest first, and driven by `featureRetryTimer` instead.
      *
      * Only touched by the control message handler and by that timer, both of which run on the
      * session's worker thread, so no lock of its own.
@@ -112,7 +112,11 @@ void IHS_HIDManagerMarkReportsPending(IHS_HIDManager *manager);
  * around this one call (50 attempts, 2 ms apart, until the device returns >= 0), except that the
  * waiting happens on a timer rather than by sleeping in the caller.
  *
- * Returns as soon as the first attempt is made. Nothing is reported back to the host either way —
+ * Reports for one device are sent in the order they came, each once the one before was taken or given
+ * up. If too many wait, the oldest is dropped. Other commands don't wait for a retry,
+ * though they do in the reference: a read that follows a refused report may get an old answer.
+ *
+ * Returns after the first attempt at most. Nothing is reported back to the host either way —
  * the reference sends no response for this command, success or failure.
  */
 void IHS_HIDManagerSendFeatureReport(IHS_HIDManager *manager, uint32_t deviceId, const uint8_t *data,
