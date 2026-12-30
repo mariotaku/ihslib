@@ -34,6 +34,18 @@
 
 static bool HasInput(const char *mapping, const char *name);
 
+void IHS_HIDSDLLockJoysticks(void) {
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 7)
+    SDL_LockJoysticks();
+#endif
+}
+
+void IHS_HIDSDLUnlockJoysticks(void) {
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 7)
+    SDL_UnlockJoysticks();
+#endif
+}
+
 bool IHS_HIDDeviceSDLGetJoystickGUIDInfo(const SDL_JoystickGUID *guid, Uint16 *vendor, Uint16 *product, Uint16 *version,
                                          Uint16 *crc16) {
     const Uint16 *guid16 = (const Uint16 *) guid->data;
@@ -177,15 +189,11 @@ uint64_t IHS_HIDDeviceSDLControllerCaps(SDL_GameController *controller) {
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 6)
 
 uint64_t IHS_HIDDeviceSDLIndexCaps(int index) {
-#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 7)
     // Another thread may close the controller
-    SDL_LockJoysticks();
-#endif
+    IHS_HIDSDLLockJoysticks();
     SDL_GameController *controller = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(index));
     const uint64_t openCaps = controller != NULL ? IHS_HIDDeviceSDLControllerCaps(controller) : 0;
-#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 7)
-    SDL_UnlockJoysticks();
-#endif
+    IHS_HIDSDLUnlockJoysticks();
     if (controller != NULL) {
         return openCaps;
     }

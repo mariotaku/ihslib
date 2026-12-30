@@ -51,6 +51,13 @@ typedef struct IHS_HIDProviderSDLJoystickIDMapping {
 
 IHS_HIDProvider *IHS_HIDProviderSDLCreateManaged();
 
+/**
+ * For an application that opens the controllers itself. The callbacks of the list may be called in the session's thread.
+ *
+ * The application can close a controller at any time, before or after it passes the event on to IHS_HIDHandleSDLEvent.
+ * SDL keeps it open until the session is done with it as well. If ihslib is built for SDL before 2.0.6, it can't do
+ * that, so don't close a controller there while the host uses it.
+ */
 IHS_HIDProvider *IHS_HIDProviderSDLCreateUnmanaged(const IHS_HIDProviderSDLDeviceList *list, void *listContext);
 
 void IHS_HIDProviderSDLDestroy(IHS_HIDProvider *provider);
