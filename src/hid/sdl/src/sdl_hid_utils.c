@@ -126,6 +126,8 @@ uint64_t IHS_HIDDeviceSDLMappingCaps(const char *mapping) {
 }
 
 uint64_t IHS_HIDDeviceSDLModelCaps(uint16_t vendor, uint16_t product) {
+    // Before 2.0.14, ihslib has no way to read the sensors or set the light
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
     if (vendor != 0x054c /* Sony */) {
         return 0;
     }
@@ -139,6 +141,11 @@ uint64_t IHS_HIDDeviceSDLModelCaps(uint16_t vendor, uint16_t product) {
         default:
             return 0;
     }
+#else
+    (void) vendor;
+    (void) product;
+    return 0;
+#endif
 }
 
 uint64_t IHS_HIDDeviceSDLControllerCaps(SDL_GameController *controller) {
@@ -196,12 +203,16 @@ uint64_t IHS_HIDDeviceSDLIndexCaps(int index) {
 
 #endif
 
-/** The mapping is a GUID, a name, and then the inputs, as in "a:b0". */
+/** The mapping is a GUID, a name, and then the inputs, as in "a:b0". One half of an axis has a sign: "-leftx:h0.8". */
 static bool HasInput(const char *mapping, const char *name) {
     const size_t length = strlen(name);
     const char *comma = strchr(mapping, ',');
     while (comma != NULL && (comma = strchr(comma + 1, ',')) != NULL) {
-        if (strncmp(comma + 1, name, length) == 0 && comma[1 + length] == ':') {
+        const char *input = comma + 1;
+        if (*input == '+' || *input == '-') {
+            input++;
+        }
+        if (strncmp(input, name, length) == 0 && input[length] == ':') {
             return true;
         }
     }

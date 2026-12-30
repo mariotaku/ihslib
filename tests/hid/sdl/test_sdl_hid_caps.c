@@ -55,6 +55,9 @@ static const struct {
                 IHS_HID_CAP_BACK},
         // Half of the diamond, half of the D-pad and half a stick aren't one
         {"0300000000000000,Half," "a:b0,b:b1,dpup:b2,dpdown:b3,leftx:a0,", IHS_HID_CAP_SDL_BINDINGS},
+        // Hat or buttons that stand in for a stick, each for one half of an axis
+        {"0300000000000000,Arcade," "a:b0,b:b1,x:b2,y:b3,-leftx:h0.8,+leftx:h0.2,-lefty:h0.1,+lefty:h0.4,",
+                IHS_HID_CAP_SDL_BINDINGS | IHS_HID_CAP_ABXY | IHS_HID_CAP_LSTICK},
         // A share button
         {FULL "misc1:b11,", FULL_CAPS | IHS_HID_CAP_CAPTURE},
         // Paddles: four, the first pair, the second pair, and only one
@@ -75,8 +78,13 @@ int main(void) {
         assert(IHS_HIDDeviceSDLMappingCaps(Cases[i].mapping) == Cases[i].caps);
     }
     // DualSense, an Xbox pad, and something else from Sony
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
     const uint64_t light = IHS_HID_CAP_LED | IHS_HID_CAP_LED_COLOR, motion = IHS_HID_CAP_GYRO;
     assert((IHS_HIDDeviceSDLModelCaps(0x054c, 0x0ce6) & (light | motion)) == (light | motion));
+#else
+    // ihslib can use neither its light nor its sensors with such an old SDL
+    assert(IHS_HIDDeviceSDLModelCaps(0x054c, 0x0ce6) == 0);
+#endif
     assert(IHS_HIDDeviceSDLModelCaps(0x045e, 0x0ce6) == 0);
     assert(IHS_HIDDeviceSDLModelCaps(0x054c, 0x0001) == 0);
     return 0;
