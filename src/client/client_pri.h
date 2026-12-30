@@ -42,6 +42,10 @@ struct IHS_Client {
      */
     struct IHS_DiscoveryState *discovery;
     uint32_t discoverySeq;
+    /**
+     * The application can change these and their contexts at any time. Guarded by the lock of base, so get both with the
+     * functions below.
+     */
     struct {
         const IHS_ClientDiscoveryCallbacks *discovery;
         const IHS_ClientAuthorizationCallbacks *authorization;
@@ -72,6 +76,17 @@ struct IHS_Client {
      */
     struct IHS_StreamingState *streamingRequest;
 };
+
+/**
+ * Get the callbacks that the application has set. Call them without the lock, as they may call the client again.
+ * @param context Set to the context that belongs to them
+ * @return NULL if there are none
+ */
+const IHS_ClientDiscoveryCallbacks *IHS_ClientGetDiscoveryCallbacks(IHS_Client *client, void **context);
+
+const IHS_ClientAuthorizationCallbacks *IHS_ClientGetAuthorizationCallbacks(IHS_Client *client, void **context);
+
+const IHS_ClientStreamingCallbacks *IHS_ClientGetStreamingCallbacks(IHS_Client *client, void **context);
 
 #define IHS_ClientLog(client, level, tag, ...) IHS_BaseLog((IHS_Base*) (client), (level), (tag), __VA_ARGS__)
 

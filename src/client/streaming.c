@@ -139,18 +139,20 @@ void IHS_ClientStreamingCallback(IHS_Client *client, const IHS_SocketAddress *ad
             if (response->request_id != state->requestId) return;
             // Cancelled by the application just now
             if (response->result != k_ERemoteDeviceStreamingInProgress && !StreamingRequestFinish(state)) return;
+            void *callbackContext;
+            const IHS_ClientStreamingCallbacks *callbacks = IHS_ClientGetStreamingCallbacks(client, &callbackContext);
             switch (response->result) {
                 case k_ERemoteDeviceStreamingInProgress:
                     IHS_ClientLog(client, IHS_LogLevelDebug, "Client", "Streaming request in progress: host %s",
                                   state->host.hostname);
-                    if (client->callbacks.streaming && client->callbacks.streaming->progress) {
-                        client->callbacks.streaming->progress(client, &state->host, client->callbackContexts.streaming);
+                    if (callbacks && callbacks->progress) {
+                        callbacks->progress(client, &state->host, callbackContext);
                     }
                     return;
                 case k_ERemoteDeviceStreamingSuccess:
                     IHS_ClientLog(client, IHS_LogLevelDebug, "Client", "Streaming request succeeded: host %s",
                                   state->host.hostname);
-                    if (client->callbacks.streaming && client->callbacks.streaming->success) {
+                    if (callbacks && callbacks->success) {
                         ProtobufCBinaryData enc = response->encrypted_session_key;
                         uint8_t key[128];
                         size_t keyLen = sizeof(key);
@@ -166,18 +168,16 @@ void IHS_ClientStreamingCallback(IHS_Client *client, const IHS_SocketAddress *ad
                                           state->host.hostname, decryptRet);
                         } else {
                             IHS_SocketAddress streamingAddress = {state->host.address.ip, response->port};
-                            client->callbacks.streaming->success(client, &state->host, &streamingAddress, key, keyLen,
-                                                                 client->callbackContexts.streaming);
+                            callbacks->success(client, &state->host, &streamingAddress, key, keyLen, callbackContext);
                         }
                     }
                     break;
                 default:
                     IHS_ClientLog(client, IHS_LogLevelWarn, "Client", "Streaming request failed: host %s",
                                   state->host.hostname);
-                    if (client->callbacks.streaming && client->callbacks.streaming->failed) {
+                    if (callbacks && callbacks->failed) {
                         IHS_StreamingResult result = (IHS_StreamingResult) response->result;
-                        client->callbacks.streaming->failed(client, &state->host, result,
-                                                            client->callbackContexts.streaming);
+                        callbacks->failed(client, &state->host, result, callbackContext);
                     }
                     break;
             }
@@ -206,9 +206,10 @@ static uint64_t StreamingRequestTimer(int runCount, void *context) {
         }
         IHS_ClientLog(client, IHS_LogLevelWarn, "Client", "Streaming request timed out: host %s",
                       state->host.hostname);
-        if (client->callbacks.streaming && client->callbacks.streaming->failed) {
-            client->callbacks.streaming->failed(client, &state->host, IHS_StreamingTimeout,
-                                                client->callbackContexts.streaming);
+        void *callbackContext;
+        const IHS_ClientStreamingCallbacks *callbacks = IHS_ClientGetStreamingCallbacks(client, &callbackContext);
+        if (callbacks && callbacks->failed) {
+            callbacks->failed(client, &state->host, IHS_StreamingTimeout, callbackContext);
         }
         return 0;
     }
