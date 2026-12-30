@@ -306,11 +306,8 @@ bool IHS_SessionHIDSendReport(IHS_Session *session) {
     CHIDMessageFromRemote__DeviceInputReports reports = CHIDMESSAGE_FROM_REMOTE__DEVICE_INPUT_REPORTS__INIT;
     outMessage.reports = &reports;
 
-    // Snapshot the open device list once under devicesLock. The snapshot pointers stay
-    // valid for the rest of this function: closed slots are kept alive in the manager,
-    // and even devices that flip to closed mid-send still have a live struct (the inner
-    // IHS_HIDDevice may be gone, but we only touch managed->lock and managed->reportHolder
-    // below, both of which are owned by the outer struct).
+    // Snapshot the open device list once under devicesLock. The devices stay valid until the
+    // snapshot is released, even if one is closed mid-send.
     size_t deviceCount;
     IHS_HIDManagedDevice **deviceSnapshot = IHS_HIDManagerSnapshotOpenDevices(session->hidManager, &deviceCount);
 
@@ -352,7 +349,7 @@ bool IHS_SessionHIDSendReport(IHS_Session *session) {
         IHS_HIDReportHolderResetMessage(&deviceSnapshot[i]->reportHolder);
         IHS_MutexUnlock(deviceSnapshot[i]->lock);
     }
-    free(deviceSnapshot);
+    IHS_HIDManagerReleaseSnapshot(session->hidManager, deviceSnapshot, deviceCount);
 
     bool ret = false;
     if (packed != NULL) {
@@ -400,6 +397,7 @@ static void HandleDeviceClose(IHS_SessionChannel *channel, IHS_HIDManager *manag
     // If the device got closed on client side, it should be NULL here.
     if (managed != NULL) {
         IHS_HIDManagedDeviceClose(managed);
+        IHS_HIDManagerReleaseDevice(manager, managed);
     }
 }
 
@@ -413,6 +411,7 @@ static void HandleDeviceWrite(IHS_SessionChannel *channel, IHS_HIDManager *manag
         return;
     }
     int ret = IHS_HIDDeviceWrite(managed->device, cmd->data.data, cmd->data.len);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     IHS_SessionLog(channel->session, IHS_LogLevelVerbose, "HID", "Message %u: Write(id=%u) => %d", message->request_id,
                    cmd->device, ret);
 }
@@ -428,12 +427,14 @@ static void HandleDeviceRead(IHS_SessionChannel *channel, IHS_HIDManager *manage
     }
     if (cmd->length > HID_MAX_TRANSFER_LENGTH) {
         SendRequestCodeResponse(channel, message->request_id, -1);
+        IHS_HIDManagerReleaseDevice(manager, managed);
         IHS_SessionLog(channel->session, IHS_LogLevelWarn, "HID", "Message %u: Read(id=%u) => length %u too large",
                        message->request_id, cmd->device, cmd->length);
         return;
     }
     IHS_Buffer str = IHS_BUFFER_INIT(cmd->length, HID_MAX_TRANSFER_LENGTH);
     int result = IHS_HIDDeviceRead(managed->device, &str, cmd->length, cmd->timeout_ms);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 
     CHIDMessageFromRemote__RequestResponse response = CHIDMESSAGE_FROM_REMOTE__REQUEST_RESPONSE__INIT;
     PROTOBUF_C_SET_VALUE(response, request_id, message->request_id);
@@ -469,7 +470,9 @@ static bool HandleDeviceSendFeatureReport(IHS_SessionChannel *channel, IHS_HIDMa
     // busy device. It sleeps in between, on the thread that receives everything. Here that thread also
     // runs all timers, so the caller retries from one of those instead. As in the reference, there is
     // no response in any case.
-    return IHS_HIDDeviceSendFeatureReport(managed->device, cmd->data.data, cmd->data.len) >= 0;
+    int result = IHS_HIDDeviceSendFeatureReport(managed->device, cmd->data.data, cmd->data.len);
+    IHS_HIDManagerReleaseDevice(manager, managed);
+    return result >= 0;
 }
 
 static void HandleDeviceGetFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
@@ -487,6 +490,7 @@ static void HandleDeviceGetFeatureReport(IHS_SessionChannel *channel, IHS_HIDMan
 
     if (cmd->length > HID_MAX_TRANSFER_LENGTH) {
         SendRequestCodeResponse(channel, message->request_id, -1);
+        IHS_HIDManagerReleaseDevice(manager, managed);
         IHS_SessionLog(channel->session, IHS_LogLevelWarn, "HID",
                        "Message %u: GetFeatureReport(id=%u) => length %u too large",
                        message->request_id, cmd->device, cmd->length);
@@ -495,6 +499,7 @@ static void HandleDeviceGetFeatureReport(IHS_SessionChannel *channel, IHS_HIDMan
     IHS_Buffer str = IHS_BUFFER_INIT(cmd->length, HID_MAX_TRANSFER_LENGTH);
     int result = IHS_HIDDeviceGetFeatureReport(managed->device, cmd->report_number.data, cmd->report_number.len,
                                                &str, cmd->length);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 
     CHIDMessageFromRemote__RequestResponse response = CHIDMESSAGE_FROM_REMOTE__REQUEST_RESPONSE__INIT;
     PROTOBUF_C_SET_VALUE(response, request_id, message->request_id);
@@ -528,6 +533,7 @@ static void HandleDeviceGetVendorString(IHS_SessionChannel *channel, IHS_HIDMana
 
     IHS_Buffer str = IHS_BUFFER_INIT(0, 255);
     int result = IHS_HIDDeviceGetVendorString(managed->device, &str);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 
     CHIDMessageFromRemote__RequestResponse response = CHIDMESSAGE_FROM_REMOTE__REQUEST_RESPONSE__INIT;
     PROTOBUF_C_SET_VALUE(response, request_id, message->request_id);
@@ -556,6 +562,7 @@ static void HandleDeviceGetProductString(IHS_SessionChannel *channel, IHS_HIDMan
 
     IHS_Buffer str = IHS_BUFFER_INIT(0, 255);
     int result = IHS_HIDDeviceGetProductString(managed->device, &str);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 
     CHIDMessageFromRemote__RequestResponse response = CHIDMESSAGE_FROM_REMOTE__REQUEST_RESPONSE__INIT;
     PROTOBUF_C_SET_VALUE(response, request_id, message->request_id);
@@ -584,6 +591,7 @@ static void HandleDeviceGetSerialNumberString(IHS_SessionChannel *channel, IHS_H
 
     IHS_Buffer str = IHS_BUFFER_INIT(0, 255);
     int result = IHS_HIDDeviceGetSerialNumberString(managed->device, &str);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 
     CHIDMessageFromRemote__RequestResponse response = CHIDMESSAGE_FROM_REMOTE__REQUEST_RESPONSE__INIT;
     PROTOBUF_C_SET_VALUE(response, request_id, message->request_id);
@@ -609,12 +617,16 @@ static void HandleDeviceStartInputReports(IHS_SessionChannel *channel, IHS_HIDMa
         return;
     }
 
+    // Input may arrive on another thread meanwhile
+    IHS_HIDDeviceLock(managed->device);
     IHS_HIDReportHolderSetReportLength(&managed->reportHolder, cmd->length);
+    IHS_HIDDeviceUnlock(managed->device);
     // No response, and no send: case 11 of CStreamPlayer::OnRemoteHIDMessage @ 0x228a64 only starts
     // the stream. IHS_HIDDeviceStartInputReports latches a full-report request and the provider
     // appends the opening state, which marks the manager pending; the poll tick flushes it within
     // one interval, batched with anything else that lands meanwhile.
     IHS_HIDDeviceStartInputReports(managed->device, cmd->length);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 }
 
 static void HandleDeviceRequestFullReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
@@ -633,6 +645,7 @@ static void HandleDeviceRequestFullReport(IHS_SessionChannel *channel, IHS_HIDMa
     // @ 0x20c840 to set the latch. The latch outranks the identical-state dedup, so the report goes
     // out on the next tick even when nothing has changed since the last send.
     IHS_HIDDeviceRequestFullReport(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 }
 
 static void HandleDeviceDisconnect(IHS_SessionChannel *channel, IHS_HIDManager *manager,
@@ -647,6 +660,7 @@ static void HandleDeviceDisconnect(IHS_SessionChannel *channel, IHS_HIDManager *
     }
 
     IHS_HIDDeviceRequestDisconnect(managed->device, cmd->disconnectmethod, cmd->data.data, cmd->data.len);
+    IHS_HIDManagerReleaseDevice(manager, managed);
 }
 
 static void SendRequestResponse(IHS_SessionChannel *channel, CHIDMessageFromRemote__RequestResponse *response) {

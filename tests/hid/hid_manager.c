@@ -129,6 +129,7 @@ int main() {
     assert(managed != NULL);
     assert(managed->id == 1);
     assert(managed == IHS_HIDManagerFindDeviceByID(manager, 1));
+    IHS_HIDManagerReleaseDevice(manager, managed);
     assert(IHS_HIDManagerFindDeviceByID(manager, 114514) == NULL);
 
     IHS_Buffer str = IHS_BUFFER_INIT(256, 256);

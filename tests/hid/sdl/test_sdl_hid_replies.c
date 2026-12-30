@@ -32,6 +32,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "ihslib/hid.h"
 #include "ihslib/hid/sdl.h"
@@ -40,6 +41,7 @@
 #include "hid/manager.h"
 #include "hid/sdl/src/sdl_hid_common.h"
 
+#include "ihs_thread.h"
 #include "test_session.h"
 
 static IHS_Session *session;
@@ -140,6 +142,34 @@ static void TestRead(void) {
     IHS_HIDManagedDeviceClose(managed);
 }
 
+static void InputThread(void *context) {
+    (void) context;
+    for (int i = 0; i < 50; i++) {
+        Press(true);
+        Press(false);
+        usleep(10);
+    }
+}
+
+/** Input arrives on another thread than the host's commands. ThreadSanitizer reports it if they clash. */
+static void TestCommandsDuringInput(void) {
+    IHS_HIDManagedDevice *managed = Open();
+    IHS_HIDReportHolderSetReportLength(&managed->reportHolder, 64);
+    IHS_HIDDeviceStartInputReports(managed->device, 64);
+    IHS_Thread *input = IHS_ThreadCreate(InputThread, "input", NULL);
+    for (int i = 0; i < 50; i++) {
+        const uint8_t reportVersion[9] = {0x09, 0x02};
+        assert(IHS_HIDDeviceWrite(managed->device, reportVersion, sizeof(reportVersion)) == 0);
+        IHS_HIDDeviceRequestFullReport(managed->device);
+        IHS_Buffer data = IHS_BUFFER_INIT(64, 256);
+        IHS_HIDDeviceRead(managed->device, &data, 64, 0);
+        IHS_BufferClear(&data, true);
+        usleep(10);
+    }
+    IHS_ThreadJoin(input);
+    IHS_HIDManagedDeviceClose(managed);
+}
+
 /** Ask for a report and check that it's the number, then `payload`, then zeros up to 21 bytes. */
 static void FeatureExpecting(IHS_HIDManagedDevice *managed, uint8_t number, const uint8_t *payload, size_t payloadLen) {
     uint8_t expected[21] = {number};
@@ -203,6 +233,7 @@ int main(void) {
     IHS_SessionHIDAddProvider(session, provider);
 
     TestRead();
+    TestCommandsDuringInput();
     TestFeatureReports();
     TestDetached(index);
 

@@ -29,6 +29,10 @@
 // of pointers to heap-allocated managed structs, guarded by manager->devicesLock, with
 // deferred-free so a Find* result stays valid even if Close marks it dead.
 //
+// The device in it used to be freed right away though, while the SDL event thread could still be
+// adding input to it, or a second time if host and app closed it together. Now whoever finds it has to
+// release it, and the last one closes and frees it.
+//
 // We don't directly assert on internal state — the value comes from running this under
 // TSan in CI and Valgrind locally and observing zero races/UAFs/leaks. The asserts here
 // just verify the API hasn't regressed (Find finds open, doesn't find closed).
@@ -37,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdatomic.h>
+#include <unistd.h>
 
 #include "hid/manager.h"
 #include "hid/provider.h"
@@ -53,6 +58,8 @@ static void DeviceFree(IHS_HIDDevice *device);
 static void DeviceClose(IHS_HIDDevice *device);
 static int DeviceWrite(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen);
 static int DeviceRead(IHS_HIDDevice *device, IHS_Buffer *dest, size_t length, uint32_t timeoutMs);
+
+static atomic_uint closedDevices, freedDevices;
 
 static const IHS_HIDDeviceClass DeviceClass = {
         .alloc = DeviceAlloc,
@@ -101,6 +108,7 @@ typedef struct {
     IHS_HIDManager *manager;
     atomic_uint findCalls;
     atomic_uint findHits;
+    atomic_bool done;
 } SharedState;
 
 static void OpenCloseWorker(void *context) {
@@ -130,8 +138,60 @@ static void FindWorker(void *context) {
             // the id is immutable for the slot's lifetime.
             assert(managed->id == id);
             atomic_fetch_add(&state->findHits, 1);
+            IHS_HIDManagerReleaseDevice(state->manager, managed);
         }
     }
+}
+
+static int AnyDevice(const void *value, const IHS_HIDDevice **device) {
+    (void) value;
+    (void) device;
+    return 0;
+}
+
+// Feeds input like the SDL event thread, and sometimes closes the device, as if it was unplugged.
+static void InputWorker(void *context) {
+    SharedState *state = context;
+    uint8_t report[48] = {0};
+    unsigned int inputs = 0;
+    while (!atomic_load(&state->done)) {
+        // Events have pauses in between, too. Without any, this thread would rarely let go of the list.
+        usleep(20);
+        IHS_HIDManagedDevice *managed = IHS_HIDManagerFindDevice(state->manager, AnyDevice, NULL);
+        if (managed == NULL) {
+            continue;
+        }
+        IHS_HIDDeviceLock(managed->device);
+        report[0]++;
+        IHS_HIDReportHolderSetReportLength(&managed->reportHolder, sizeof(report));
+        IHS_HIDDeviceReportAddFull(managed->device, report, sizeof(report));
+        IHS_HIDDeviceUnlock(managed->device);
+        if (++inputs % 8 == 0) {
+            IHS_HIDManagedDeviceClose(managed);
+        }
+        IHS_HIDManagerReleaseDevice(state->manager, managed);
+    }
+}
+
+// The same without threads: the device is closed twice while someone uses it.
+static void TestCloseWhileInUse(IHS_HIDManager *manager) {
+    IHS_HIDManagedDevice *managed = IHS_HIDManagerOpenDevice(manager, "test://0");
+    IHS_HIDManagedDevice *user = IHS_HIDManagerFindDeviceByID(manager, managed->id);
+    assert(user == managed);
+    unsigned int closedBefore = atomic_load(&closedDevices), freedBefore = atomic_load(&freedDevices);
+
+    IHS_HIDManagedDeviceClose(managed);
+    assert(IHS_HIDManagerFindDeviceByID(manager, managed->id) == NULL);
+    assert(atomic_load(&closedDevices) == closedBefore);
+    assert(atomic_load(&freedDevices) == freedBefore);
+    IHS_HIDDeviceLock(user->device);
+    IHS_HIDDeviceUnlock(user->device);
+    IHS_HIDManagedDeviceClose(user);
+    assert(atomic_load(&closedDevices) == closedBefore);
+
+    IHS_HIDManagerReleaseDevice(manager, user);
+    assert(atomic_load(&closedDevices) == closedBefore + 1);
+    assert(atomic_load(&freedDevices) == freedBefore + 1);
 }
 
 int main() {
@@ -146,9 +206,12 @@ int main() {
     assert(m != NULL);
     uint32_t baselineId = m->id;
     assert(IHS_HIDManagerFindDeviceByID(manager, baselineId) == m);
+    IHS_HIDManagerReleaseDevice(manager, m);
     IHS_HIDManagedDeviceClose(m);
     // After close, the slot stays alive but Find skips it.
     assert(IHS_HIDManagerFindDeviceByID(manager, baselineId) == NULL);
+
+    TestCloseWhileInUse(manager);
 
     // Concurrent open/close vs find. Pre-TSan/this-fix, the find walk would race the
     // append's potential realloc of devices.data and/or read shifted memory after a
@@ -156,10 +219,18 @@ int main() {
     SharedState state = {.manager = manager};
     atomic_init(&state.findCalls, 0);
     atomic_init(&state.findHits, 0);
+    atomic_init(&state.done, false);
     IHS_Thread *t1 = IHS_ThreadCreate(OpenCloseWorker, "ihs-open-close", &state);
     IHS_Thread *t2 = IHS_ThreadCreate(FindWorker, "ihs-find", &state);
+    IHS_Thread *t3 = IHS_ThreadCreate(InputWorker, "ihs-input", &state);
     IHS_ThreadJoin(t1);
     IHS_ThreadJoin(t2);
+    atomic_store(&state.done, true);
+    IHS_ThreadJoin(t3);
+
+    // Every device was closed and freed once, whoever was the last to use it
+    assert(atomic_load(&closedDevices) == ITERATIONS + 2);
+    assert(atomic_load(&freedDevices) == ITERATIONS + 2);
 
     // Both threads ran a fixed iteration count, so findCalls is exactly ITERATIONS.
     // The hit count varies wildly with scheduling — just confirm the loop executed.
@@ -179,11 +250,14 @@ static IHS_HIDDevice *DeviceAlloc(const IHS_HIDDeviceClass *cls) {
 }
 
 static void DeviceFree(IHS_HIDDevice *device) {
+    atomic_fetch_add(&freedDevices, 1);
     free(device);
 }
 
 static void DeviceClose(IHS_HIDDevice *device) {
-    (void) device;
+    // The provider may still need this to stop its own threads
+    assert(device->managed != NULL);
+    atomic_fetch_add(&closedDevices, 1);
 }
 
 static int DeviceWrite(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen) {
