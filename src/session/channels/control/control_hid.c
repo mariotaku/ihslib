@@ -695,10 +695,14 @@ static void InfoFromHID(CHIDDeviceInfo *info, const IHS_HIDDeviceInfo *hid) {
     PROTOBUF_C_P_SET_VALUE(info, is_generic_gamepad, true);
     PROTOBUF_C_P_SET_VALUE(info, ostype, IHS_SteamOSTypeLinux);
 
-    // Expect 0x8043ff
-    IHS_HIDDeviceCaps capsBits = IHS_HID_CAP_ABXY | IHS_HID_CAP_DPAD | IHS_HID_CAP_LSTICK | IHS_HID_CAP_RSTICK |
-                                 IHS_HID_CAP_STICKBTNS | IHS_HID_CAP_SHOULDERS | IHS_HID_CAP_TRIGGERS |
-                                 IHS_HID_CAP_BACK | IHS_HID_CAP_START | IHS_HID_CAP_GUIDE | IHS_HID_CAP_MISC_1 |
-                                 IHS_HID_CAP_XINPUT_OR_HIDAPI | IHS_HID_CAP_UNK_3 | IHS_HID_CAP_UNK_4;
-    PROTOBUF_C_P_SET_VALUE(info, caps_bits, capsBits);
+    uint64_t caps = hid->caps;
+    if (caps == 0) {
+        caps = IHS_HID_CAP_ABXY | IHS_HID_CAP_DPAD | IHS_HID_CAP_LSTICK | IHS_HID_CAP_RSTICK | IHS_HID_CAP_RUMBLE |
+               IHS_HID_CAP_LED | IHS_HID_CAP_LED_COLOR | IHS_HID_CAP_CAPTURE;
+    }
+    // UpdateHIDDeviceInfo @ 0x21d58c adds these to every device, whether it has them or not
+    caps |= IHS_HID_CAP_STICKBTNS | IHS_HID_CAP_SHOULDERS | IHS_HID_CAP_TRIGGERS | IHS_HID_CAP_BACK |
+            IHS_HID_CAP_START | IHS_HID_CAP_GUIDE;
+    PROTOBUF_C_P_SET_VALUE(info, caps_bits, (uint32_t) caps);
+    PROTOBUF_C_P_SET_VALUE(info, caps_bits2, (uint32_t) (caps >> 32));
 }

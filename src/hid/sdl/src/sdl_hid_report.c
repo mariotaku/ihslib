@@ -39,15 +39,20 @@ bool IHS_HIDReportSDLSetRequestedReportVersion(IHS_HIDStateSDL *report, uint8_t 
     return true;
 }
 
+void IHS_HIDReportSDLSetSensorsEnabled(IHS_HIDStateSDL *report, bool enabled) {
+    const uint32_t flags = IHS_HID_STATE_SDL_GYRO | IHS_HID_STATE_SDL_ACCEL;
+    report->flags = enabled ? report->flags | flags : report->flags & ~flags;
+}
+
 bool IHS_HIDReportSDLSetButton(IHS_HIDStateSDL *report, SDL_GameControllerButton button, bool pressed) {
-    if (button < 0 || button >= 16) {
+    if (button < 0 || button >= 32) {
         return false;
     }
-    uint16_t prev = report->buttons;
+    uint32_t prev = report->buttons;
     if (pressed) {
-        report->buttons |= 1 << button;
+        report->buttons |= UINT32_C(1) << button;
     } else {
-        report->buttons &= ~(1 << button);
+        report->buttons &= ~(UINT32_C(1) << button);
     }
     return prev != report->buttons;
 }
@@ -89,8 +94,10 @@ bool IHS_HIDReportSDLSetGyro(IHS_HIDStateSDL *report, const float gyro[3]) {
 
 bool IHS_HIDReportSDLClear(IHS_HIDStateSDL *report) {
     uint8_t version = report->reportUnknown;
+    uint32_t flags = report->flags;
     memset(report, 0, sizeof(IHS_HIDStateSDL));
     report->reportUnknown = version;
+    report->flags = flags;
     return true;
 }
 

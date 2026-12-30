@@ -82,6 +82,12 @@ int main(int argc, char *argv[]) {
     for (IHS_EnumerationReset(enumeration); !IHS_EnumerationEnded(enumeration); IHS_EnumerationNext(enumeration)) {
         IHS_HIDDeviceInfo info;
         IHS_HIDProviderDeviceInfo(provider, enumeration, &info);
+        // None of them is open yet, but the mapping already tells the buttons
+        const uint64_t expected = IHS_HID_CAP_ABXY | IHS_HID_CAP_DPAD | IHS_HID_CAP_LSTICK | IHS_HID_CAP_RSTICK |
+                                  IHS_HID_CAP_GUIDE | IHS_HID_CAP_CAPTURE | IHS_HID_CAP_SDL_BINDINGS |
+                                  IHS_HID_CAP_RUMBLE;
+        assert((info.caps & expected) == expected);
+        assert((info.caps & (IHS_HID_CAP_GYRO | IHS_HID_CAP_LED | IHS_HID_CAP_GRIPS | IHS_HID_CAP_TRACKPAD)) == 0);
         printf("Device: %s\n", info.path);
     }
     assert(IHS_EnumerationNext(enumeration) == NULL);

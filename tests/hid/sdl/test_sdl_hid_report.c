@@ -30,7 +30,6 @@ int main() {
     IHS_HIDReportSDLInit(&report);
     IHS_HIDReportSDLSetRequestedReportVersion(&report, 1);
 
-    assert(!IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_PADDLE1, true));
     assert(IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_A, true));
     assert(IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, true));
 
@@ -39,6 +38,22 @@ int main() {
 
     assert(IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_A, false));
     assert(IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_DPAD_RIGHT, false));
+
+    // Paddles are above the first 16 buttons
+    assert(IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_PADDLE1, true));
+    assert(IHS_HIDReportSDLSetButton(&report, SDL_CONTROLLER_BUTTON_PADDLE4, true));
+    const uint8_t paddlesExpected[] = {0x00, 0x00, 0x09, 0x00, 0x00};
+    assert(memcmp(((uint8_t *) &report) + 16, paddlesExpected, 5) == 0);
+
+    // Releasing everything leaves what the host has set
+    IHS_HIDReportSDLSetSensorsEnabled(&report, true);
+    assert(((uint8_t *) &report)[12] == 0x06);
+    IHS_HIDReportSDLClear(&report);
+    assert(report.buttons == 0);
+    assert(((uint8_t *) &report)[12] == 0x06);
+    assert(((uint8_t *) &report)[27] == 1);
+    IHS_HIDReportSDLSetSensorsEnabled(&report, false);
+    assert(((uint8_t *) &report)[12] == 0);
 
     assert(!IHS_HIDReportSDLSetAxis(&report, SDL_CONTROLLER_AXIS_MAX, 0));
     assert(IHS_HIDReportSDLSetAxis(&report, SDL_CONTROLLER_AXIS_LEFTX, INT16_MAX));

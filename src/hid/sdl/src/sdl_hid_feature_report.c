@@ -66,13 +66,31 @@ typedef enum EControllerType {
     k_ControllerTypeLastController, // Don't add game controllers below this enumeration - this enumeration can change value
 } EControllerType;
 
+/** Kind of controller, for how Steam shows it. There are more for a few models, such as the GameCube controller. */
+#define DEVICE_STYLE_GAMEPAD 1
+
+/** From the client that came with Steam in December 2026 */
 typedef struct __attribute__((__packed__)) {
     bool valid;
     bool xinput;
     EControllerType controllerType: 32;
-    int32_t playerIndex: 32;
+    /** The lower 3 bits are the player if it uses XInput, otherwise all of them are set. The next one is always set. */
+    uint8_t player: 4;
+    uint8_t gameCube: 1;
+    /** Bits 31 to 33 of the capabilities */
+    uint8_t caps31: 3;
+    /** Bits 34 and 35 */
+    uint8_t caps34: 2;
+    uint8_t padding1: 3;
+    /** Bit 39 */
+    uint8_t caps39: 1;
+    uint8_t padding2: 2;
+    uint8_t padding3[2];
     bool hid;
-    uint8_t pad[9];
+    uint32_t style;
+    /** Bits 0 to 30 of the capabilities, and 31 again */
+    uint32_t caps;
+    uint8_t guidEnd;
 } DeviceFeatureReport;
 
 _Static_assert(sizeof(DeviceFeatureReport) == 20, "");
@@ -109,19 +127,20 @@ int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *repor
             break;
         }
         case GetFeatureReportGetCaps: {
-            int playerIndex = -1;
+            uint8_t player = 7;
             SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(sdl->controller));
 
             bool xinput = IsXinputDevice(&guid);
             // Initialize so the xinput-true branch doesn't leak uninitialized stack
             // contents through the wire report (DeviceFeatureReport.controllerType below).
             EControllerType controllerType = k_ControllerTypeUnknown;
-            if (!xinput) {
+            if (xinput) {
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 9)
-                playerIndex = SDL_GameControllerGetPlayerIndex(sdl->controller);
+                player = SDL_GameControllerGetPlayerIndex(sdl->controller) & 7;
 #else
-                playerIndex = sdl->playerIndex;
+                player = sdl->playerIndex & 7;
 #endif
+            } else {
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 12)
                 switch (SDL_GameControllerGetType(sdl->controller)) {
                     case SDL_CONTROLLER_TYPE_XBOX360:
@@ -175,14 +194,21 @@ int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *repor
                 controllerType = InferControllerType(&guid);
 #endif
             }
-            DeviceFeatureReport caps = {
+            uint64_t caps = IHS_HIDDeviceSDLControllerCaps(sdl->controller);
+            DeviceFeatureReport attributes = {
                     .valid = true,
                     .xinput = xinput,
-                    .playerIndex = playerIndex,
                     .controllerType = controllerType,
+                    .player = player | 8,
+                    .caps31 = (caps >> 31) & 7,
+                    .caps34 = (caps >> 34) & 3,
+                    .caps39 = (caps >> 39) & 1,
                     .hid = IsHIDAPIDevice(&guid),
+                    .style = DEVICE_STYLE_GAMEPAD,
+                    .caps = (uint32_t) caps,
+                    .guidEnd = guid.data[15],
             };
-            memcpy(&report[1], &caps, 20);
+            memcpy(&report[1], &attributes, 20);
             break;
         }
         default: {

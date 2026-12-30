@@ -193,9 +193,20 @@ static IHS_HIDDevice *ProviderOpenDevice(IHS_HIDProvider *provider, const char *
     return IHS_HIDDeviceCreate(&DeviceClass);
 }
 
+/** Capabilities of the devices that the provider lists. */
+static uint64_t listedCaps[1];
+static size_t listedCount = 0;
+
 static IHS_Enumeration *ProviderEnumerate(IHS_HIDProvider *provider) {
     (void) provider;
-    return IHS_EnumerationArrayCreate(NULL, 0, 0, NULL);
+    return IHS_EnumerationArrayCreate(listedCaps, sizeof(uint64_t), listedCount, NULL);
+}
+
+static void ProviderDeviceInfo(IHS_HIDProvider *provider, IHS_Enumeration *enumeration, IHS_HIDDeviceInfo *info) {
+    (void) provider;
+    info->path = "test://0";
+    info->product_string = "Test";
+    info->caps = *(const uint64_t *) IHS_EnumerationGet(enumeration);
 }
 
 static const IHS_HIDProviderClass ProviderClass = {
@@ -204,6 +215,7 @@ static const IHS_HIDProviderClass ProviderClass = {
         .supportsDevice = ProviderSupportsDevice,
         .openDevice = ProviderOpenDevice,
         .enumerateDevices = ProviderEnumerate,
+        .deviceInfo = ProviderDeviceInfo,
 };
 
 /* ------------------------------------------------------------------ wire decoding */
@@ -361,6 +373,22 @@ static CHIDMessageFromRemote__DeviceInputReports *TakeReports(IHS_Session *sessi
     return fromRemote->reports;
 }
 
+/** Announce a device with the capabilities, and check what the host is told. */
+static void AnnounceExpecting(IHS_Session *session, uint64_t caps, uint32_t expected, uint32_t expected2) {
+    listedCaps[0] = caps;
+    listedCount = 1;
+    assert(IHS_SessionHIDNotifyDeviceChange(session));
+    listedCount = 0;
+    CHIDMessageFromRemote *fromRemote = TakeFromRemote(session);
+    assert(fromRemote->command_case == CHIDMESSAGE_FROM_REMOTE__COMMAND_UPDATE_DEVICE_LIST);
+    assert(fromRemote->update_device_list->n_devices == 1);
+    const CHIDDeviceInfo *info = fromRemote->update_device_list->devices[0];
+    assert(info->has_caps_bits && info->caps_bits == expected);
+    assert(info->has_caps_bits2 && info->caps_bits2 == expected2);
+    chidmessage_from_remote__free_unpacked(fromRemote, NULL);
+    AssertQueueEmpty(session);
+}
+
 int main(void) {
     IHS_Init();
     IHS_Session *session = IHS_TestSessionCreate();
@@ -378,6 +406,14 @@ int main(void) {
 
     CHIDMessageFromRemote *owner;
     CHIDMessageFromRemote__RequestResponse *response;
+
+    // The host is told what the provider says, and the buttons that Steam's client adds to every device
+    AnnounceExpecting(session, IHS_HID_CAP_ABXY | IHS_HID_CAP_GYRO, 0x00000bf1, 0);
+    AnnounceExpecting(session, IHS_HID_CAP_START, 0x000003f0, 0);
+    AnnounceExpecting(session, IHS_HID_CAP_MISC0_BUTTON | IHS_HID_CAP_MISC1_BUTTON | IHS_HID_CAP_GYRO_LEFT, 0x800003f0,
+                      0x81);
+    // One that says nothing is announced like before providers could say it
+    AnnounceExpecting(session, 0, 0x008343ff, 0);
 
     // A successful read attaches the data, with the length taken from the return value.
     readBytesToProduce = 30;

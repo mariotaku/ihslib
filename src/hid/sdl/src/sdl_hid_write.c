@@ -170,6 +170,10 @@ static void HandleSetLED(IHS_HIDDeviceSDL *sdl, const LEDCommand *led) {
 }
 
 static void HandleSetSensorEnabled(IHS_HIDDeviceSDL *sdl, const ByteCommand *byte) {
+    // Steam's client tells the host in every report from then on
+    IHS_HIDDeviceLock(&sdl->base);
+    IHS_HIDReportSDLSetSensorsEnabled(&sdl->states.current, byte->value != 0);
+    IHS_HIDDeviceUnlock(&sdl->base);
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
     SDL_GameControllerSetSensorEnabled(sdl->controller, SDL_SENSOR_ACCEL, byte->value);
     SDL_GameControllerSetSensorEnabled(sdl->controller, SDL_SENSOR_GYRO, byte->value);

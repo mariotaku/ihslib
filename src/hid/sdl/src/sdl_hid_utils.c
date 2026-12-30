@@ -25,6 +25,15 @@
 
 #include "sdl_hid_utils.h"
 
+#include <string.h>
+
+#include "ihslib/hid.h"
+
+/** What PS4 and PS5 controllers have besides buttons and axes. EnumerateDevices @ 0x1551bc claims the same for them. */
+#define PLAYSTATION_CAPS (IHS_HID_CAP_GYRO | IHS_HID_CAP_UNCALIBRATED_IMU | IHS_HID_CAP_LED | IHS_HID_CAP_LED_COLOR)
+
+static bool HasInput(const char *mapping, const char *name);
+
 bool IHS_HIDDeviceSDLGetJoystickGUIDInfo(const SDL_JoystickGUID *guid, Uint16 *vendor, Uint16 *product, Uint16 *version,
                                          Uint16 *crc16) {
     const Uint16 *guid16 = (const Uint16 *) guid->data;
@@ -58,4 +67,143 @@ bool IHS_HIDDeviceSDLGetJoystickGUIDInfo(const SDL_JoystickGUID *guid, Uint16 *v
         return false;
     }
     return true;
+}
+
+uint64_t IHS_HIDDeviceSDLMappingCaps(const char *mapping) {
+    // Touchpads are left out, as nothing sends what they feel. So is IHS_HID_CAP_NINTENDO_LAYOUT: SDL2 already swaps the
+    // buttons to match what is printed on them.
+    uint64_t caps = IHS_HID_CAP_SDL_BINDINGS;
+    if (mapping == NULL) {
+        return caps | IHS_HID_CAP_ABXY | IHS_HID_CAP_DPAD | IHS_HID_CAP_LSTICK | IHS_HID_CAP_RSTICK |
+               IHS_HID_CAP_STICKBTNS | IHS_HID_CAP_SHOULDERS | IHS_HID_CAP_TRIGGERS | IHS_HID_CAP_BACK |
+               IHS_HID_CAP_START | IHS_HID_CAP_GUIDE;
+    }
+    if (HasInput(mapping, "a") && HasInput(mapping, "b") && HasInput(mapping, "x") && HasInput(mapping, "y")) {
+        caps |= IHS_HID_CAP_ABXY;
+    }
+    if (HasInput(mapping, "dpup") && HasInput(mapping, "dpdown") && HasInput(mapping, "dpleft") &&
+        HasInput(mapping, "dpright")) {
+        caps |= IHS_HID_CAP_DPAD;
+    }
+    if (HasInput(mapping, "leftx") && HasInput(mapping, "lefty")) {
+        caps |= IHS_HID_CAP_LSTICK;
+    }
+    if (HasInput(mapping, "rightx") && HasInput(mapping, "righty")) {
+        caps |= IHS_HID_CAP_RSTICK;
+    }
+    if (HasInput(mapping, "leftstick") || HasInput(mapping, "rightstick")) {
+        caps |= IHS_HID_CAP_STICKBTNS;
+    }
+    if (HasInput(mapping, "leftshoulder") || HasInput(mapping, "rightshoulder")) {
+        caps |= IHS_HID_CAP_SHOULDERS;
+    }
+    if (HasInput(mapping, "lefttrigger") || HasInput(mapping, "righttrigger")) {
+        caps |= IHS_HID_CAP_TRIGGERS;
+    }
+    if (HasInput(mapping, "back")) {
+        caps |= IHS_HID_CAP_BACK;
+    }
+    if (HasInput(mapping, "start")) {
+        caps |= IHS_HID_CAP_START;
+    }
+    if (HasInput(mapping, "guide")) {
+        caps |= IHS_HID_CAP_GUIDE;
+    }
+    if (HasInput(mapping, "misc1")) {
+        caps |= IHS_HID_CAP_CAPTURE;
+    }
+    const bool firstPair = HasInput(mapping, "paddle1") || HasInput(mapping, "paddle2");
+    const bool secondPair = HasInput(mapping, "paddle3") || HasInput(mapping, "paddle4");
+    if (firstPair || secondPair) {
+        caps |= IHS_HID_CAP_GRIPS;
+    }
+    if (firstPair && secondPair) {
+        caps |= IHS_HID_CAP_UPPER_GRIPS;
+    } else if (firstPair) {
+        caps |= IHS_HID_CAP_GRIPS_FLIPPED;
+    }
+    return caps;
+}
+
+uint64_t IHS_HIDDeviceSDLModelCaps(uint16_t vendor, uint16_t product) {
+    if (vendor != 0x054c /* Sony */) {
+        return 0;
+    }
+    switch (product) {
+        case 0x05c4: // DualShock 4
+        case 0x09cc: // DualShock 4, second model
+        case 0x0ba0: // DualShock 4 wireless adapter
+        case 0x0ce6: // DualSense
+        case 0x0df2: // DualSense Edge
+            return PLAYSTATION_CAPS;
+        default:
+            return 0;
+    }
+}
+
+uint64_t IHS_HIDDeviceSDLControllerCaps(SDL_GameController *controller) {
+    char *mapping = SDL_GameControllerMapping(controller);
+    uint64_t caps = IHS_HIDDeviceSDLMappingCaps(mapping);
+    SDL_free(mapping);
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
+    if (SDL_GameControllerHasLED(controller)) {
+        // SDL2 doesn't tell if it has colors
+        const SDL_GameControllerType type = SDL_GameControllerGetType(controller);
+        const bool color = type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5;
+        caps |= color ? IHS_HID_CAP_LED | IHS_HID_CAP_LED_COLOR : IHS_HID_CAP_LED;
+    }
+    if (SDL_GameControllerHasSensor(controller, SDL_SENSOR_GYRO)) {
+        caps |= IHS_HID_CAP_GYRO | IHS_HID_CAP_UNCALIBRATED_IMU;
+    }
+#endif
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 18)
+    if (SDL_GameControllerHasRumble(controller)) {
+        caps |= IHS_HID_CAP_RUMBLE;
+    }
+#else
+    // Not known. If it's wrong, the host only sends rumble for nothing
+    caps |= IHS_HID_CAP_RUMBLE;
+#endif
+    return caps;
+}
+
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 6)
+
+uint64_t IHS_HIDDeviceSDLIndexCaps(int index) {
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 7)
+    // Another thread may close the controller
+    SDL_LockJoysticks();
+#endif
+    SDL_GameController *controller = SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(index));
+    const uint64_t openCaps = controller != NULL ? IHS_HIDDeviceSDLControllerCaps(controller) : 0;
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 7)
+    SDL_UnlockJoysticks();
+#endif
+    if (controller != NULL) {
+        return openCaps;
+    }
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 9)
+    char *mapping = SDL_GameControllerMappingForDeviceIndex(index);
+#else
+    char *mapping = SDL_GameControllerMappingForGUID(SDL_JoystickGetDeviceGUID(index));
+#endif
+    // As above, rumble isn't known. SDL_GameControllerTypeForIndex could tell the type, but leaks memory in SDL 2.32.
+    uint64_t caps = IHS_HIDDeviceSDLMappingCaps(mapping) | IHS_HID_CAP_RUMBLE |
+                    IHS_HIDDeviceSDLModelCaps(SDL_JoystickGetDeviceVendor(index), SDL_JoystickGetDeviceProduct(index));
+    SDL_free(mapping);
+    return caps;
+}
+
+#endif
+
+/** The mapping is a GUID, a name, and then the inputs, as in "a:b0". */
+static bool HasInput(const char *mapping, const char *name) {
+    const size_t length = strlen(name);
+    const char *comma = strchr(mapping, ',');
+    while (comma != NULL && (comma = strchr(comma + 1, ',')) != NULL) {
+        if (strncmp(comma + 1, name, length) == 0 && comma[1 + length] == ':') {
+            return true;
+        }
+    }
+    return false;
 }

@@ -13,3 +13,6 @@ target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihslib-hid-sdl ihs-test-sessio
 
 ihs_add_test(hid_sdl_replies test_sdl_hid_replies.c)
 target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihslib-hid-sdl ihs-test-session ${SDL2_LIBRARIES})
+
+ihs_add_test(hid_sdl_caps test_sdl_hid_caps.c)
+target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihslib-hid-sdl ${SDL2_LIBRARIES})
