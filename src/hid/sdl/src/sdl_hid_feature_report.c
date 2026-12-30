@@ -23,6 +23,7 @@
  *
  */
 #include "sdl_hid_common.h"
+#include "sdl_hid_power.h"
 #include "sdl_hid_utils.h"
 
 #include <string.h>
@@ -31,6 +32,10 @@ typedef enum GetFeatureReportCommand {
     GetFeatureReportGetPowerLevel = 0x02,
     GetFeatureReportGetCaps = 0x04,
     GetFeatureReportGetSerial = 0x07,
+    // The next three are from 0x520200 in the client that came with Steam in December 2026
+    GetFeatureReportGetFirmwareVersion = 0x0c,
+    GetFeatureReportGetBattery = 0x0f,
+    GetFeatureReportGetConnection = 0x10,
 } GetFeatureReportCommand;
 
 /**
@@ -83,6 +88,8 @@ bool IsHIDAPIDevice(const SDL_JoystickGUID *guid);
 
 EControllerType InferControllerType(const SDL_JoystickGUID *guid);
 
+static SDL_JoystickPowerLevel PowerLevel(IHS_HIDDeviceSDL *sdl);
+
 int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *reportNumber, size_t reportNumberLen,
                                      IHS_Buffer *dest, size_t length) {
     if (reportNumberLen < 1) return -1;
@@ -100,12 +107,26 @@ int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *repor
             break;
         }
         case GetFeatureReportGetPowerLevel: {
-#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 4)
-            SDL_Joystick *joystick = SDL_GameControllerGetJoystick(sdl->controller);
-            report[1] = (uint8_t) SDL_JoystickCurrentPowerLevel(joystick);
-#else
-            report[1] = (uint8_t) SDL_JOYSTICK_POWER_UNKNOWN;
+            report[1] = (uint8_t) PowerLevel(sdl);
+            break;
+        }
+        case GetFeatureReportGetFirmwareVersion: {
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 24, 0)
+            const uint16_t version = SDL_GameControllerGetFirmwareVersion(sdl->controller);
+            memcpy(&report[1], &version, sizeof(version));
 #endif
+            break;
+        }
+        case GetFeatureReportGetBattery: {
+            const SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(sdl->controller));
+            const IHS_HIDBatterySDL battery = IHS_HIDDeviceSDLBattery(PowerLevel(sdl), &guid);
+            memcpy(&report[1], &battery, sizeof(battery));
+            break;
+        }
+        case GetFeatureReportGetConnection: {
+            const SDL_JoystickGUID guid = SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(sdl->controller));
+            const uint32_t connection = IHS_HIDDeviceSDLConnection(PowerLevel(sdl), &guid);
+            memcpy(&report[1], &connection, sizeof(connection));
             break;
         }
         case GetFeatureReportGetCaps: {
@@ -187,11 +208,20 @@ int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *repor
         }
         default: {
             // A single 0 says that the report isn't known. With the number in front it would look like a
-            // real answer: Steam also asks for 0x0c, the firmware version, and 0x10, the connection type.
+            // real answer.
             return (int) IHS_BufferFillMem(dest, 0, 0, length < 1 ? length : 1);
         }
     }
     return (int) IHS_BufferWriteMem(dest, 0, report, length < sizeof(report) ? length : sizeof(report));
+}
+
+static SDL_JoystickPowerLevel PowerLevel(IHS_HIDDeviceSDL *sdl) {
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 4)
+    return SDL_JoystickCurrentPowerLevel(SDL_GameControllerGetJoystick(sdl->controller));
+#else
+    (void) sdl;
+    return SDL_JOYSTICK_POWER_UNKNOWN;
+#endif
 }
 
 bool IsXinputDevice(const SDL_JoystickGUID *guid) {
