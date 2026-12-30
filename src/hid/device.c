@@ -34,6 +34,14 @@ static void MarkPendingIfAny(IHS_HIDDevice *device) {
     }
 }
 
+// Input may arrive on another thread meanwhile, so this needs the lock. The provider is called without
+// it, as for every other request.
+static void LatchFullReport(IHS_HIDDevice *device) {
+    IHS_HIDDeviceLock(device);
+    IHS_HIDReportHolderRequestFullReport(&device->managed->reportHolder);
+    IHS_HIDDeviceUnlock(device);
+}
+
 IHS_HIDDevice *IHS_HIDDeviceCreate(const IHS_HIDDeviceClass *cls) {
     IHS_HIDDevice *device = cls->alloc(cls);
     assert(device->cls == cls);
@@ -94,7 +102,7 @@ int IHS_HIDDeviceStartInputReports(IHS_HIDDevice *device, size_t length) {
     assert(device->managed != NULL);
     // The host has no baseline to apply deltas against until it has seen one complete state, so a
     // freshly started report stream must open with a full report.
-    IHS_HIDReportHolderRequestFullReport(&device->managed->reportHolder);
+    LatchFullReport(device);
     return device->cls->startInputReports(device, length);
 }
 
@@ -104,7 +112,7 @@ int IHS_HIDDeviceRequestFullReport(IHS_HIDDevice *device) {
     // RequestFullReport @ 0x20c840 only sets the flag, and it stays set until a full report is
     // genuinely emitted. Appending eagerly lets the identical-state dedup swallow the report and
     // leaves the host waiting forever.
-    IHS_HIDReportHolderRequestFullReport(&device->managed->reportHolder);
+    LatchFullReport(device);
     return device->cls->requestFullReport(device);
 }
 

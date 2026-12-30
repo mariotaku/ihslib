@@ -116,11 +116,15 @@ IHS_HIDManagedDevice *IHS_HIDManagerOpenDevice(IHS_HIDManager *manager, const ch
     managed->lock = IHS_MutexCreate();
     IHS_MutexLock(manager->devicesLock);
     managed->id = ++manager->lastDeviceId;
-    IHS_HIDReportHolderInit(&managed->reportHolder, managed->id);
-    IHS_ArrayListAppend(&manager->devices, &managed);
     IHS_MutexUnlock(manager->devicesLock);
+    IHS_HIDReportHolderInit(&managed->reportHolder, managed->id);
     device->managed = managed;
     IHS_HIDManagedDeviceOpened(managed);
+    // Only now other threads may find it. The one that feeds input looks for it as soon as the user
+    // moves the controller, and must not see it half ready.
+    IHS_MutexLock(manager->devicesLock);
+    IHS_ArrayListAppend(&manager->devices, &managed);
+    IHS_MutexUnlock(manager->devicesLock);
     return managed;
 }
 

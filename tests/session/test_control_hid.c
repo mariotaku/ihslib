@@ -29,6 +29,7 @@
 
 #include "session/session_pri.h"
 #include "session/frame.h"
+#include "ihs_thread.h"
 #include "session/channels/ch_control.h"
 #include "hid/manager.h"
 #include "hid/provider.h"
@@ -68,6 +69,12 @@ static IHS_HIDDevice *DeviceAlloc(const struct IHS_HIDDeviceClass *cls) {
 }
 
 static void DeviceFree(IHS_HIDDevice *device) { free(device); }
+
+/* The SDL event thread looks for the device in the list, so it may only be there once it's ready. */
+static void DeviceOpened(IHS_HIDDevice *device) {
+    assert(device->managed != NULL);
+    assert(IHS_HIDManagerFindDeviceByID(device->managed->manager, device->managed->id) == NULL);
+}
 
 static void DeviceClose(IHS_HIDDevice *device) { (void) device; }
 
@@ -130,16 +137,18 @@ static int DeviceSendFeatureReport(IHS_HIDDevice *device, const uint8_t *data, s
 
 /* Mirrors DeviceStartInputReports / DeviceRequestFullReport in sdl_hid_device.c: stash the current
  * state into the holder and return. Neither sends anything itself. */
-static int DeviceStartInputReports(IHS_HIDDevice *device, size_t length) {
-    (void) length;
+static int DeviceRequestFullReport(IHS_HIDDevice *device) {
+    IHS_HIDDeviceLock(device);
     IHS_HIDDeviceReportAddFull(device, deviceState, REPORT_LEN);
+    IHS_HIDDeviceUnlock(device);
     return 0;
 }
 
-static int DeviceRequestFullReport(IHS_HIDDevice *device) {
-    IHS_HIDDeviceReportAddFull(device, deviceState, REPORT_LEN);
-    return 0;
+static int DeviceStartInputReports(IHS_HIDDevice *device, size_t length) {
+    (void) length;
+    return DeviceRequestFullReport(device);
 }
+
 
 static int DeviceString(IHS_HIDDevice *device, IHS_Buffer *dest) {
     (void) device;
@@ -150,6 +159,7 @@ static int DeviceString(IHS_HIDDevice *device, IHS_Buffer *dest) {
 static const IHS_HIDDeviceClass DeviceClass = {
         .alloc = DeviceAlloc,
         .free = DeviceFree,
+        .opened = DeviceOpened,
         .close = DeviceClose,
         .write = DeviceWrite,
         .read = DeviceRead,
@@ -246,6 +256,20 @@ static CHIDMessageFromRemote__RequestResponse *TakeResponse(IHS_Session *session
 
 static void AssertQueueEmpty(IHS_Session *session) {
     assert(IHS_QueueIsEmpty(session->sendQueue));
+}
+
+/* Feeds input like the SDL event thread, which holds the device's lock while it adds a report. */
+static void InputThread(void *context) {
+    IHS_HIDDevice *device = context;
+    uint8_t previous[REPORT_LEN] = {0}, current[REPORT_LEN] = {0};
+    for (int i = 0; i < 50; i++) {
+        current[0] = (uint8_t) i;
+        IHS_HIDDeviceLock(device);
+        IHS_HIDDeviceReportAddDelta(device, previous, current, REPORT_LEN);
+        IHS_HIDDeviceUnlock(device);
+        memcpy(previous, current, REPORT_LEN);
+        usleep(10);
+    }
 }
 
 /* ------------------------------------------------------------------ cases */
@@ -503,6 +527,24 @@ int main(void) {
     AssertQueueEmpty(session);
     PumpPollTick(session);
     AssertQueueEmpty(session);
+
+    // The host can ask for reports while the user already moves the controller, on another thread.
+    // Nothing to check here: ThreadSanitizer reports it if a request changes the holder without a lock.
+    IHS_Thread *input = IHS_ThreadCreate(InputThread, "input", managed->device);
+    for (int i = 0; i < 25; i++) {
+        SendStartInputReports(control, deviceId, 35, REPORT_LEN);
+        SendRequestFullReport(control, deviceId, 36);
+        IHS_SessionHIDSendReport(session);
+        chidmessage_from_remote__free_unpacked(TakeFromRemote(session), NULL);
+        AssertQueueEmpty(session);
+    }
+    IHS_ThreadJoin(input);
+    // The rest of the input
+    IHS_SessionHIDSendReport(session);
+    if (!IHS_QueueIsEmpty(session->sendQueue)) {
+        chidmessage_from_remote__free_unpacked(TakeFromRemote(session), NULL);
+    }
+    atomic_store(&session->hidManager->reportsPending, false);
 
     // ---------------------------------------------------------------- case 6: send_feature_report
     //

@@ -609,7 +609,10 @@ static void HandleDeviceStartInputReports(IHS_SessionChannel *channel, IHS_HIDMa
         return;
     }
 
+    // Input may arrive on another thread meanwhile
+    IHS_HIDDeviceLock(managed->device);
     IHS_HIDReportHolderSetReportLength(&managed->reportHolder, cmd->length);
+    IHS_HIDDeviceUnlock(managed->device);
     // No response, and no send: case 11 of CStreamPlayer::OnRemoteHIDMessage @ 0x228a64 only starts
     // the stream. IHS_HIDDeviceStartInputReports latches a full-report request and the provider
     // appends the opening state, which marks the manager pending; the poll tick flushes it within
