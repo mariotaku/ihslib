@@ -122,10 +122,23 @@ static void TestAllocatorRefusal(void) {
     IHS_BufferClear(&buffer, true);
 }
 
+/** Nothing to write is fine, and its pointer may be null. */
+static void TestWritesNothing(void) {
+    IHS_Buffer buffer;
+    IHS_BufferInit(&buffer, 16, 64);
+    assert(IHS_BufferAppendMem(&buffer, (const uint8_t *) "hello", 5) == 5);
+    assert(IHS_BufferAppendMem(&buffer, NULL, 0) == 0);
+    assert(IHS_BufferWriteMem(&buffer, 2, NULL, 0) == 0);
+    assert(buffer.size == 5);
+    assert(memcmp(IHS_BufferPointer(&buffer), "hello", 5) == 0);
+    IHS_BufferClear(&buffer, true);
+}
+
 int main() {
     TestGrowthWithinBounds();
     TestRefusesPastMaxCapacity();
     TestWritesDegradeToNoOp();
     TestAllocatorRefusal();
+    TestWritesNothing();
     return 0;
 }

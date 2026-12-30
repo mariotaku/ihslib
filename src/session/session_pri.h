@@ -25,6 +25,8 @@
 
 #pragma once
 
+#include <stdatomic.h>
+
 #include "ihslib/session.h"
 #include "base.h"
 #include "packet.h"
@@ -59,7 +61,11 @@ typedef enum IHS_SessionConnectionState {
 } IHS_SessionConnectionState;
 
 typedef struct IHS_SessionState {
-    IHS_SessionConnectionState connectionState;
+    /**
+     * Written by the worker only. Atomic, as every input function reads it on the application's threads, some with
+     * locks held that the worker takes too.
+     */
+    _Atomic(IHS_SessionConnectionState) connectionState;
     int mtu;
     uint8_t connectionId;
     uint8_t hostConnectionId;
@@ -68,9 +74,9 @@ typedef struct IHS_SessionState {
      * session creation since the streaming request asked for all three; the server
      * confirms (or vetoes) via OnSetClientConfig. Mirrors Steam's BStreamingInput /
      * BStreamingAudio / BStreamingVideo accessors reading from
-     * clientConfig.enable_*_streaming.
+     * clientConfig.enable_*_streaming. Input is atomic for the same reason as the connection state.
      */
-    bool streamingInput;
+    atomic_bool streamingInput;
     bool streamingAudio;
     bool streamingVideo;
 } IHS_SessionState;

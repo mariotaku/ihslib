@@ -56,9 +56,12 @@ int main(void) {
     IHS_Session *session = IHS_SessionCreate(&config, &info);
     assert(IHS_SessionConnect(session));
 
-    /* Once the first packet is here, the session is running. */
+    /* Once the first packet is here, the session is running. The application may try to send input all the time, which
+     * is refused until the session is connected. */
     uint8_t packet[2048];
-    assert(recv(host, packet, sizeof(packet), 0) > 0);
+    do {
+        assert(!IHS_SessionSendMouseMotionRelative(session, 0, 1, 1));
+    } while (recv(host, packet, sizeof(packet), MSG_DONTWAIT) <= 0);
 
     uint64_t asked = IHS_TimerNow();
     IHS_SessionDisconnect(session);

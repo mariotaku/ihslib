@@ -52,7 +52,16 @@ static struct {
     IHS_Mutex *lock;
 } state = {NULL, NULL};
 
+typedef struct TaskQuery {
+    IHS_TimerRunFunction *run;
+    void *context;
+} TaskQuery;
+
 static bool ItemIdentical(IHS_QueueItem *item, void *context);
+
+static bool TaskMatches(IHS_TimerTask *task, const TaskQuery *query);
+
+static bool StopFirst(IHS_Timer *timer, IHS_QueuePredicateFunction *predicate, void *predicateContext);
 
 /*
  * Timer functions
@@ -143,7 +152,20 @@ void IHS_TimerTaskStop(IHS_TimerTask *task) {
 
 void IHS_TimerTaskStopImmediate(IHS_TimerTask *task) {
     assert(task != NULL);
-    IHS_Timer *timer = task->timer;
+    StopFirst(task->timer, ItemIdentical, task);
+}
+
+void IHS_TimerStopTasks(IHS_Timer *timer, IHS_TimerRunFunction *run, void *context) {
+    TaskQuery query = {.run = run, .context = context};
+    while (StopFirst(timer, (IHS_QueuePredicateFunction *) TaskMatches, &query)) {
+    }
+}
+
+static bool TaskMatches(IHS_TimerTask *task, const TaskQuery *query) {
+    return task->run == query->run && task->context == query->context;
+}
+
+static bool StopFirst(IHS_Timer *timer, IHS_QueuePredicateFunction *predicate, void *predicateContext) {
     assert(timer != NULL);
     // Snapshot the end callback under timer->mutex, then release before invoking it.
     // SDL mutexes are recursive so the same-thread re-entry on timer->mutex would
@@ -152,7 +174,7 @@ void IHS_TimerTaskStopImmediate(IHS_TimerTask *task) {
     // disconnect handler) would create an AB-BA deadlock against the worker. The
     // refactor makes the contract explicit: end callbacks always run unlocked.
     IHS_MutexLock(timer->mutex);
-    IHS_TimerTask *removed = (IHS_TimerTask *) IHS_QueuePollBy(timer->tasks, ItemIdentical, task);
+    IHS_TimerTask *removed = (IHS_TimerTask *) IHS_QueuePollBy(timer->tasks, predicate, predicateContext);
     IHS_TimerEndFunction *end = NULL;
     void *context = NULL;
     if (removed != NULL) {
@@ -164,6 +186,7 @@ void IHS_TimerTaskStopImmediate(IHS_TimerTask *task) {
     if (end != NULL) {
         end(context);
     }
+    return removed != NULL;
 }
 
 void *IHS_TimerTaskGetContext(IHS_TimerTask *task) {

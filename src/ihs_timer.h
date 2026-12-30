@@ -76,6 +76,12 @@ void IHS_TimerTaskStop(IHS_TimerTask *task);
 void IHS_TimerTaskStopImmediate(IHS_TimerTask *task);
 
 /**
+ * Stop and free all tasks with this function and context immediately. Use this if a task may end on another thread: a
+ * pointer to it can't be trusted then, not even the one IHS_TimerTaskStart has just returned.
+ */
+void IHS_TimerStopTasks(IHS_Timer *timer, IHS_TimerRunFunction *run, void *context);
+
+/**
  * Called when a task is scheduled, so an owner blocked waiting on the previous deadline can be woken
  * to recompute it. Optional; without one, a task scheduled sooner than the current wait simply runs
  * when that wait expires.
