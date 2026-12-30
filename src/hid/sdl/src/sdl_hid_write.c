@@ -104,7 +104,10 @@ int IHS_HIDDeviceSDLWrite(IHS_HIDDevice *device, const uint8_t *data, size_t dat
             break;
         }
         case COMMAND_SET_REQUESTED_REPORT_VERSION: {
+            // It's part of the state, which input changes on another thread
+            IHS_HIDDeviceLock(device);
             IHS_HIDReportSDLSetRequestedReportVersion(&sdl->states.current, command->byte.value);
+            IHS_HIDDeviceUnlock(device);
             break;
         }
         case COMMAND_SET_PS5_RUMBLE: {

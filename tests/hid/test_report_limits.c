@@ -69,8 +69,43 @@ static void TestDroppedReportNotSuppressed(void) {
     IHS_HIDReportHolderDeinit(&holder);
 }
 
+/** The host never got the dropped state, so the next change can't be sent as a delta from it */
+static void TestFullReportAfterDroppedDelta(void) {
+    static uint8_t states[4][4096];
+    for (int i = 0; i < 4; i++) {
+        states[i][0] = i;
+    }
+
+    IHS_HIDReportHolder holder;
+    IHS_HIDReportHolderInit(&holder, 3);
+    IHS_HIDReportHolderSetReportLength(&holder, 4096);
+    // Two reports fill the buffer, the change after them doesn't fit
+    IHS_HIDReportHolderAddFull(&holder, states[0], 4096);
+    IHS_HIDReportHolderAddFull(&holder, states[1], 4096);
+    IHS_HIDReportHolderAddDelta(&holder, states[1], states[2], 4096);
+    assert(IHS_HIDReportHolderGetMessage(&holder)->n_reports == 2);
+    IHS_HIDReportHolderResetMessage(&holder);
+
+    IHS_HIDReportHolderAddDelta(&holder, states[2], states[3], 4096);
+    IHS_HIDDeviceReportMessage *report = IHS_HIDReportHolderGetMessage(&holder);
+    assert(report != NULL);
+    assert(report->n_reports == 1);
+    assert(report->reports[0]->has_full_report);
+    assert(memcmp(report->reports[0]->full_report.data, states[3], 4096) == 0);
+    IHS_HIDReportHolderResetMessage(&holder);
+
+    // The host is up to date again, so changes go out as deltas
+    IHS_HIDReportHolderAddDelta(&holder, states[3], states[0], 4096);
+    report = IHS_HIDReportHolderGetMessage(&holder);
+    assert(report->n_reports == 1);
+    assert(report->reports[0]->has_delta_report);
+
+    IHS_HIDReportHolderDeinit(&holder);
+}
+
 int main() {
     TestDeltaFallsBackToFull();
     TestDroppedReportNotSuppressed();
+    TestFullReportAfterDroppedDelta();
     return 0;
 }

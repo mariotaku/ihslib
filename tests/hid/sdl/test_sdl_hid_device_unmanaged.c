@@ -107,6 +107,7 @@ int main(int argc, char *argv[]) {
     assert(device != NULL);
 
     assert(IHS_HIDManagerDeviceByJoystickID(manager, id) == managed);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     assert(IHS_HIDManagerDeviceByJoystickID(manager, 99999) == NULL);
 
     const static uint8_t maxRumble[21] = {0x1, 0xff, 0xff, 0xff, 0xff, 0x88, 0x13,};
