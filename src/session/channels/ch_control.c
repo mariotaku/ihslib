@@ -90,31 +90,57 @@ bool IHS_SessionChannelControlSend(IHS_SessionChannel *channel, EStreamControlMe
             logLevel = IHS_LogLevelDebug;
             break;
     }
+    // The packet id and the encryption sequence must advance together, and the wire order has to
+    // match the sequence order — so the lock covers allocation, encryption and queueing, not just
+    // the two counters. Interleaving hands one message a sequence the host cannot place; it drops
+    // that message as a decrypt failure without acknowledging it, and we retransmit into the void.
+    IHS_MutexLock(control->sendLock);
     IHS_SessionFrame frame;
-    IHS_SessionChannelInitializeFrame(channel, &frame, IHS_SessionPacketTypeReliable, true, packetId);
-    IHS_SessionLog(channel->session, logLevel, "Control", "Send control message: %s, id=%u", value->name,
-                   frame.header.packetId);
-    IHS_BufferAppendUInt8(&frame.body, type);
-    if (IsMessageEncrypted(type)) {
+    // Build the whole body before taking a packet id: an id or sequence skipped on this reliable channel would leave
+    // the host waiting forever
+    bool built = IHS_SessionFrameBodyInitialize(&frame.body, true) && IHS_BufferAppendUInt8(&frame.body, type) != 0;
+    if (built && IsMessageEncrypted(type)) {
         size_t cipherSize = EncryptedMessageCapacity(messageCapacity);
-        uint8_t *serialized = calloc(1, messageCapacity);
-        size_t serializedLen = protobuf_c_message_pack(message, serialized);
+        uint8_t *serialized = calloc(1, messageCapacity > 0 ? messageCapacity : 1);
         uint8_t *cipher = IHS_BufferPointerForAppend(&frame.body, cipherSize);
-        if (IHS_SessionFrameEncrypt(channel->session, serialized, serializedLen, cipher, &cipherSize,
-                                    control->sendEncryptSequence++) != 0) {
-            free(serialized);
-            IHS_SessionFrameClear(&frame, true);
-            IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Failed to encrypt payload\n");
-            IHS_SessionDisconnect(channel->session);
-            return false;
+        built = serialized != NULL && cipher != NULL;
+        if (built) {
+            size_t serializedLen = protobuf_c_message_pack(message, serialized);
+            if (IHS_SessionFrameEncrypt(channel->session, serialized, serializedLen, cipher, &cipherSize,
+                                        control->sendEncryptSequence++) != 0) {
+                free(serialized);
+                IHS_SessionFrameClear(&frame, true);
+                IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Failed to encrypt payload\n");
+                // Unlock first: disconnect runs channel teardown, and nothing holding this lock should
+                // be on the stack when it does.
+                IHS_MutexUnlock(control->sendLock);
+                IHS_SessionDisconnect(channel->session);
+                return false;
+            }
+            frame.body.size += cipherSize;
         }
         free(serialized);
-        frame.body.size += cipherSize;
-    } else {
-        IHS_BufferAppendMessage(&frame.body, message);
+    } else if (built) {
+        built = IHS_BufferAppendMessage(&frame.body, message) == messageCapacity;
     }
+    if (!built) {
+        IHS_SessionFrameClear(&frame, true);
+        IHS_MutexUnlock(control->sendLock);
+        IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "No room for %s of %zu bytes, not sent",
+                       value->name, messageCapacity);
+        return false;
+    }
+    IHS_SessionChannelInitializePacketHeader(channel, &frame.header, IHS_SessionPacketTypeReliable, true, packetId);
+    IHS_SessionLog(channel->session, logLevel, "Control", "Send control message: %s, id=%u", value->name,
+                   frame.header.packetId);
     ret = IHS_SessionChannelQueueFrame(channel, &frame, true);
     IHS_SessionFrameClear(&frame, true);
+    IHS_MutexUnlock(control->sendLock);
+    if (!ret) {
+        // Part of the message may be queued already, and the reliable stream can't be repaired
+        IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Failed to queue %s", value->name);
+        IHS_SessionDisconnect(channel->session);
+    }
     return ret;
 }
 
@@ -138,12 +164,14 @@ void IHS_SessionChannelControlHandshake(IHS_SessionChannel *channel, bool networ
 static void OnControlInit(IHS_SessionChannel *channel, const void *data) {
     IHS_UNUSED(data);
     IHS_SessionChannelControl *control = (IHS_SessionChannelControl *) channel;
+    control->sendLock = IHS_MutexCreate();
     control->framePacketWindow = IHS_SessionPacketsWindowCreate(128);
 }
 
 static void OnControlDeinit(IHS_SessionChannel *channel) {
     IHS_SessionChannelControl *control = (IHS_SessionChannelControl *) channel;
     IHS_SessionPacketsWindowDestroy(control->framePacketWindow);
+    IHS_MutexDestroy(control->sendLock);
 }
 
 static void OnControlReceived(IHS_SessionChannel *channel, IHS_SessionPacket *packet) {
@@ -362,8 +390,32 @@ void IHS_SessionChannelControlOnMessageReceived(IHS_SessionChannel *channel, ESt
             cset_title_msg__free_unpacked(message, NULL);
             break;
         }
+        case k_EStreamControlSetActivity: {
+            CSetActivityMsg *message = IHS_UNPACK_BUFFER(cset_activity_msg__unpack, payload);
+            if (message == NULL) {
+                IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Control", "Malformed CSetActivityMsg");
+                break;
+            }
+            IHS_SessionActivityInfo info = {
+                    // The field is optional; the wire default when absent is Idle.
+                    .activity = (IHS_SessionActivity) (message->has_activity ? message->activity
+                                                                            : k_EStreamActivityIdle),
+                    .appId = message->has_appid ? message->appid : 0,
+                    .gameId = message->has_gameid ? message->gameid : 0,
+            };
+            if (message->game_name != NULL) {
+                // Truncate rather than reject: a name too long to store is no reason to lose the
+                // app id, which is the field callers actually act on.
+                strncpy(info.gameName, message->game_name, sizeof(info.gameName) - 1);
+            }
+            IHS_SessionLog(channel->session, IHS_LogLevelInfo, "Control",
+                           "Set activity: %u, appid=%u, game=%s", info.activity, info.appId,
+                           info.gameName);
+            cset_activity_msg__free_unpacked(message, NULL);
+            IHS_SessionSetActivity(channel->session, &info);
+            break;
+        }
         case k_EStreamControlSetIcon:
-        case k_EStreamControlSetActivity:
             break;
         case k_EStreamControlRemoteHID: {
             CRemoteHIDMsg *message = IHS_UNPACK_BUFFER(cremote_hidmsg__unpack, payload);
@@ -457,7 +509,11 @@ static void OnSetClientConfig(IHS_SessionChannel *channel, const CSetStreamingCl
 }
 
 bool IHS_SessionInputEnabled(IHS_Session *session) {
-    return session->state.streamingInput;
+    // Every reference sender gates on both IsStreaming @ 0x1f4aa4 (session state == 6) and
+    // BStreamingInput @ 0x1f4a74. Checking only the second would let input onto the wire before the
+    // session is live, because streamingInput defaults to true until the host's config arrives.
+    return session->state.connectionState == IHS_SessionConnectionStateConnected &&
+           session->state.streamingInput;
 }
 
 static void OnSetSpectatorMode(IHS_SessionChannel *channel, const CSetSpectatorModeMsg *message) {

@@ -37,10 +37,10 @@
 #define CAPACITY 128
 #define PACKETS 5000
 
-static bool Add(IHS_SessionPacketsWindow *window, uint16_t id) {
+static bool AddOfType(IHS_SessionPacketsWindow *window, IHS_SessionPacketType type, uint16_t id) {
     IHS_SessionPacket packet;
     memset(&packet, 0, sizeof(packet));
-    packet.header.type = IHS_SessionPacketTypeReliable;
+    packet.header.type = type;
     packet.header.packetId = id;
     IHS_BufferInit(&packet.body, 8, 8);
     IHS_BufferAppendMem(&packet.body, (const uint8_t *) &id, sizeof(id));
@@ -48,6 +48,10 @@ static bool Add(IHS_SessionPacketsWindow *window, uint16_t id) {
     /* Ignored packets keep their body. */
     IHS_BufferClear(&packet.body, true);
     return ok;
+}
+
+static bool Add(IHS_SessionPacketsWindow *window, uint16_t id) {
+    return AddOfType(window, IHS_SessionPacketTypeReliable, id);
 }
 
 /* Polls everything ready; checks it continues from *next and advances it. */
@@ -107,8 +111,51 @@ static void OutOfOrder(void) {
     IHS_SessionPacketsWindowDestroy(window);
 }
 
+/* Every reliable packet matters, so one that is too far ahead must leave the window as it is. */
+static void KeepsReliablePackets(void) {
+    IHS_SessionPacketsWindow *window = IHS_SessionPacketsWindowCreate(CAPACITY);
+    uint16_t next = 0;
+    assert(Add(window, 0));
+    Drain(window, &next);
+    assert(Add(window, 2));
+    assert(!Add(window, CAPACITY + 1));
+    assert(Add(window, CAPACITY * 2));
+    assert(Add(window, 40000));
+    assert(IHS_SessionPacketsWindowSize(window) == 2);
+    assert(Add(window, 1));
+    Drain(window, &next);
+    assert(next == 3);
+    IHS_SessionPacketsWindowDestroy(window);
+}
+
+/* An unreliable packet that doesn't fit replaces the others, and the caller is told each time. */
+static void ReplacesUnreliablePackets(void) {
+    IHS_SessionPacketsWindow *window = IHS_SessionPacketsWindowCreate(CAPACITY);
+    uint16_t next = 0;
+    assert(AddOfType(window, IHS_SessionPacketTypeUnreliable, 0));
+    Drain(window, &next);
+    /* Packet 1 is missing. The last slot is never used. */
+    for (uint16_t id = 2; id < CAPACITY; id++) {
+        assert(AddOfType(window, IHS_SessionPacketTypeUnreliable, id));
+        assert(IHS_SessionPacketsWindowSize(window) == id);
+    }
+    assert(!AddOfType(window, IHS_SessionPacketTypeUnreliable, CAPACITY));
+    assert(IHS_SessionPacketsWindowSize(window) == 1);
+    next = CAPACITY;
+    Drain(window, &next);
+    assert(next == CAPACITY + 1);
+
+    assert(!AddOfType(window, IHS_SessionPacketTypeUnreliable, 30000));
+    next = 30000;
+    Drain(window, &next);
+    assert(next == 30001);
+    IHS_SessionPacketsWindowDestroy(window);
+}
+
 int main(void) {
     ResendAfterPoll();
     OutOfOrder();
+    KeepsReliablePackets();
+    ReplacesUnreliablePackets();
     return 0;
 }

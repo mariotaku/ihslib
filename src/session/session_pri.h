@@ -29,6 +29,7 @@
 #include "base.h"
 #include "packet.h"
 #include "retransmission.h"
+#include "input_mark.h"
 
 #include "channels/channel.h"
 
@@ -86,10 +87,40 @@ struct IHS_Session {
     IHS_Cond *sendQueueCond;
     IHS_Mutex *sendQueueMutex;
     IHS_Queue *sendQueue;
-    IHS_Timer *timers;
     IHS_SessionRetransmission retransmission;
     IHS_HIDManager *hidManager;
+    /**
+     * Rolling input mark counter plus the ring the host's echoed marks are matched against.
+     * Written from whatever thread sends input and read from the video channel thread, so it
+     * carries its own lock rather than borrowing the base lock off the 60 fps path.
+     */
+    IHS_SessionInputMarks inputMarks;
+    /**
+     * Pending coalesced pointer motion, mirroring the per-source slot CStreamPlayer keeps at
+     * +0x920 and folds together in QueueMouseMotion @ 0x22d120. Absolute position overwrites,
+     * relative movement accumulates, and the whole thing goes out as one message on flush.
+     * The reference has two slots (mouse and touch); ihslib has no such split, so one is enough.
+     */
+    struct {
+        IHS_Mutex *lock;
+        bool pending;
+        /** True once an absolute position has been queued; x/y stay sticky across flushes. */
+        bool hasPosition;
+        float x;
+        float y;
+        int dx;
+        int dy;
+    } mouseMotion;
     struct IHS_FrameStatsAggregator *frameStats;
+    /**
+     * Most recent activity reported by the host. Written from the control channel thread and read
+     * by IHS_SessionGetActivity from any thread, both under the base lock. `valid` stays false
+     * until the host reports one.
+     */
+    struct {
+        IHS_SessionActivityInfo info;
+        bool valid;
+    } activity;
     struct {
         const IHS_StreamSessionCallbacks *session;
         const IHS_StreamAudioCallbacks *audio;
@@ -109,6 +140,12 @@ struct IHS_Session {
 #define IHS_SessionLog(session, level, tag, ...) IHS_BaseLog((IHS_Base*) (session), (level), (tag), __VA_ARGS__)
 
 void IHS_SessionInterrupt(IHS_Session *session);
+
+/**
+ * Record the activity reported by the host and notify the application. Internal: called from the
+ * control channel on CSetActivityMsg.
+ */
+void IHS_SessionSetActivity(IHS_Session *session, const IHS_SessionActivityInfo *info);
 
 bool IHS_SessionSendPacket(IHS_Session *session, IHS_SessionPacket *packet);
 

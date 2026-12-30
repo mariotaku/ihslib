@@ -37,9 +37,10 @@ typedef void (IHS_MessageCallback)(IHS_Client *client, const IHS_SocketAddress *
 
 struct IHS_Client {
     IHS_Base base;
-    IHS_Timer *timers;
-    IHS_TimerTask *discoveryTimer;
-    uint32_t discoveryInterval;
+    /**
+     * The running discovery, NULL if it's stopped. Guarded by the lock of base.
+     */
+    struct IHS_DiscoveryState *discovery;
     uint32_t discoverySeq;
     struct {
         const IHS_ClientDiscoveryCallbacks *discovery;
@@ -56,10 +57,20 @@ struct IHS_Client {
         IHS_MessageCallback *authorization;
         IHS_MessageCallback *streaming;
     } privCallbacks;
-    struct {
-        IHS_TimerTask *authorization;
-        IHS_TimerTask *streaming;
-    } taskHandles;
+    /**
+     * The pairing request in progress, NULL if there is none. Guarded by the lock of base.
+     */
+    struct IHS_AuthorizationState *authorizationRequest;
+    /**
+     * Cancelled pairing requests that the host may still answer, and when the last of them was cancelled. Guarded by
+     * the lock of base.
+     */
+    uint32_t authorizationCancels;
+    uint64_t authorizationCancelTime;
+    /**
+     * The streaming request in progress, NULL if there is none. Guarded by the lock of base.
+     */
+    struct IHS_StreamingState *streamingRequest;
 };
 
 #define IHS_ClientLog(client, level, tag, ...) IHS_BaseLog((IHS_Base*) (client), (level), (tag), __VA_ARGS__)
