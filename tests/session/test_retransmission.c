@@ -1,0 +1,271 @@
+/*
+ *  _____  _   _  _____  _  _  _
+ * |_   _|| | | |/  ___|| |(_)| |     Steam
+ *   | |  | |_| |\ `--. | | _ | |__     In-Home
+ *   | |  |  _  | `--. \| || || '_ \      Streaming
+ *  _| |_ | | | |/\__/ /| || || |_) |       Library
+ *  \___/ \_| |_/\____/ |_||_||_.__/
+ *
+ * Copyright (c) 2026 Mariotaku <https://github.com/mariotaku>.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 3 of the License, or (at your option) any later version.
+ */
+
+/**
+ * Which packets are sent again, depending on what the host acknowledges. Steam sends one ACK for all packets that
+ * arrived together, with the id of the last one, and never names the others.
+ */
+
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "ihs_buffer.h"
+#include "ihs_thread.h"
+#include "ihs_timer.h"
+#include "session/retransmission.h"
+#include "session/session_pri.h"
+
+#include "test_session.h"
+
+#define CONTROL IHS_SessionChannelIdControl
+#define STATS IHS_SessionChannelIdStats
+
+/** Mirrors the definition in session.c; IHS_QueueItem is deliberately owner-defined. */
+typedef struct IHS_QueueItem {
+    IHS_SessionPacket packet;
+    bool retransmit;
+} QueuedPacket;
+
+static IHS_Session *session;
+
+/** What the send worker does once a packet has left. */
+static bool Sent(IHS_SessionChannelId channelId, uint16_t packetId, uint8_t retransmitCount) {
+    IHS_SessionPacket packet = {.header = {
+            .type = IHS_SessionPacketTypeReliable,
+            .hasCrc = true,
+            .channelId = channelId,
+            .packetId = packetId,
+            .retransmitCount = retransmitCount,
+    }};
+    assert(IHS_SessionPacketBodyInitialize(&packet.body, true));
+    assert(IHS_BufferAppendMem(&packet.body, (const uint8_t *) "test", 4) == 4);
+    bool queued = IHS_RetransmissionQueue(&session->retransmission, &packet);
+    IHS_SessionPacketClear(&packet, true);
+    return queued;
+}
+
+/** A packet from the host, through the same function as one from the network. */
+static void HostSends(IHS_SessionPacketType type, IHS_SessionChannelId channelId, uint16_t packetId,
+                      const uint8_t *body, size_t bodyLen) {
+    IHS_SessionPacket packet = {.header = {
+            .type = type,
+            .hasCrc = true,
+            .channelId = channelId,
+            .packetId = packetId,
+    }};
+    assert(IHS_SessionPacketBodyInitialize(&packet.body, true));
+    assert(IHS_BufferAppendMem(&packet.body, body, bodyLen) == bodyLen);
+    IHS_SessionPacketPopulateBuffer(&packet);
+    IHS_BufferExtendSize(&packet.body);
+    session->base.callbacks.received(&session->base, NULL, &packet.body);
+    IHS_BufferClear(&packet.body, true);
+}
+
+static void HostAcknowledges(IHS_SessionChannelId channelId, uint16_t packetId) {
+    HostSends(IHS_SessionPacketTypeACK, channelId, packetId, (const uint8_t[4]) {0}, 4);
+}
+
+/** Wait until every packet still in the queue is due, and list the ones that are sent again. */
+static const char *SentAgain(void) {
+    static char list[256];
+    list[0] = '\0';
+    usleep(15000);
+    IHS_TimerRunPending(session->base.timers);
+    QueuedPacket *item;
+    while ((item = IHS_QueuePoll(session->sendQueue)) != NULL) {
+        assert(item->packet.header.retransmitCount > 0);
+        size_t length = strlen(list);
+        snprintf(list + length, sizeof(list) - length, "%s%u", length ? " " : "", item->packet.header.packetId);
+        IHS_SessionPacketClear(&item->packet, true);
+        IHS_QueueItemFree(item);
+    }
+    assert(IHS_QueueIsEmpty(session->retransmission.queue));
+    return list;
+}
+
+#define ASSERT_SENT_AGAIN(expected) do { \
+    const char *actual = SentAgain(); \
+    if (strcmp(actual, expected) != 0) { \
+        fprintf(stderr, "%s: sent \"%s\" again, expected \"%s\"\n", __func__, actual, expected); \
+        assert(false); \
+    } \
+} while (0)
+
+static void Begin(void) {
+    session = IHS_TestSessionCreate();
+    assert(session != NULL);
+}
+
+static void End(void) {
+    IHS_SessionDestroy(session);
+    session = NULL;
+}
+
+static void TestNoAnswer(void) {
+    Begin();
+    assert(Sent(CONTROL, 0, 0));
+    assert(Sent(CONTROL, 1, 0));
+    ASSERT_SENT_AGAIN("0 1");
+    End();
+}
+
+/** A button press and its release: they arrive together, and Steam acknowledges the release only. */
+static void TestOneAckForTwoPackets(void) {
+    Begin();
+    Sent(CONTROL, 24, 0);
+    Sent(CONTROL, 25, 0);
+    HostAcknowledges(CONTROL, 25);
+    ASSERT_SENT_AGAIN("");
+    End();
+}
+
+static void TestLaterPacketsStay(void) {
+    Begin();
+    for (uint16_t id = 5; id < 10; id++) {
+        Sent(CONTROL, id, 0);
+    }
+    HostAcknowledges(CONTROL, 7);
+    ASSERT_SENT_AGAIN("8 9");
+    End();
+}
+
+static void TestOtherChannelStays(void) {
+    Begin();
+    Sent(CONTROL, 1, 0);
+    Sent(STATS, 1, 0);
+    HostAcknowledges(STATS, 2);
+    ASSERT_SENT_AGAIN("1");
+    End();
+}
+
+/** On a fast network, the ACK comes before the send worker gets to queue the packet. */
+static void TestAckBeforeQueue(void) {
+    Begin();
+    HostAcknowledges(CONTROL, 3);
+    assert(!Sent(CONTROL, 2, 0));
+    assert(!Sent(CONTROL, 3, 0));
+    assert(Sent(CONTROL, 4, 0));
+    ASSERT_SENT_AGAIN("4");
+    End();
+}
+
+/** The same, while a packet is on its way through the send queue for the second time. */
+static void TestAckBetweenTwoSends(void) {
+    Begin();
+    Sent(CONTROL, 8, 0);
+    ASSERT_SENT_AGAIN("8");
+    HostAcknowledges(CONTROL, 9);
+    assert(!Sent(CONTROL, 8, 1));
+    ASSERT_SENT_AGAIN("");
+    End();
+}
+
+static void TestLateAck(void) {
+    Begin();
+    HostAcknowledges(CONTROL, 20);
+    HostAcknowledges(CONTROL, 15);
+    assert(!Sent(CONTROL, 18, 0));
+    Sent(CONTROL, 21, 0);
+    ASSERT_SENT_AGAIN("21");
+    End();
+}
+
+static void TestIdsWrapAround(void) {
+    Begin();
+    Sent(CONTROL, 65534, 0);
+    Sent(CONTROL, 65535, 0);
+    Sent(CONTROL, 0, 0);
+    Sent(CONTROL, 1, 0);
+    HostAcknowledges(CONTROL, 0);
+    ASSERT_SENT_AGAIN("1");
+    assert(Sent(CONTROL, 2, 0));
+    ASSERT_SENT_AGAIN("2");
+    End();
+}
+
+/** The host has 10, 12, 14 and 21, so 11 is the first one missing. The header names the packet after the gap. */
+static void TestMissingPackets(void) {
+    Begin();
+    for (uint16_t id = 10; id < 23; id++) {
+        Sent(CONTROL, id, 0);
+    }
+    static const uint8_t body[] = {0, 0, 0, 0, 10, 0, 1 << 0 | 1 << 2, 1 << 1};
+    HostSends(IHS_SessionPacketTypeNACK, CONTROL, 12, body, sizeof(body));
+    ASSERT_SENT_AGAIN("11 13 15 16 17 18 19 20 22");
+    End();
+}
+
+/** Too short to say what the host has, so nothing may be taken off the queue. */
+static void TestShortNack(void) {
+    Begin();
+    Sent(CONTROL, 1, 0);
+    Sent(CONTROL, 2, 0);
+    HostSends(IHS_SessionPacketTypeNACK, CONTROL, 2, (const uint8_t[5]) {0}, 5);
+    ASSERT_SENT_AGAIN("1 2");
+    End();
+}
+
+#define PACKETS 2000
+
+static atomic_int newest;
+
+static void SendAll(void *context) {
+    (void) context;
+    for (int id = 1; id <= PACKETS; id++) {
+        atomic_store(&newest, id);
+        Sent(CONTROL, (uint16_t) id, 0);
+    }
+}
+
+/** ACKs and timers run on another thread than the send worker. This is mainly for the sanitizers. */
+static void TestAckWhileSending(void) {
+    Begin();
+    atomic_store(&newest, 0);
+    IHS_Thread *sender = IHS_ThreadCreate(SendAll, "sender", NULL);
+    int id;
+    do {
+        id = atomic_load(&newest);
+        if (id > 0) {
+            HostAcknowledges(CONTROL, (uint16_t) id);
+        }
+        IHS_TimerRunPending(session->base.timers);
+    } while (id < PACKETS);
+    IHS_ThreadJoin(sender);
+    // On a slow machine, some may have been sent again before their ACK
+    SentAgain();
+    ASSERT_SENT_AGAIN("");
+    End();
+}
+
+int main(void) {
+    IHS_Init();
+    TestNoAnswer();
+    TestOneAckForTwoPackets();
+    TestLaterPacketsStay();
+    TestOtherChannelStays();
+    TestAckBeforeQueue();
+    TestAckBetweenTwoSends();
+    TestLateAck();
+    TestIdsWrapAround();
+    TestMissingPackets();
+    TestShortNack();
+    TestAckWhileSending();
+    IHS_Quit();
+    return 0;
+}

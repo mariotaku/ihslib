@@ -46,5 +46,5 @@ ihs_add_test(data_channel test_data_channel.c)
 target_link_libraries(ihstest_data_channel PRIVATE ihs-test-session)
 
 add_subdirectory(video)
-ihs_add_test(retransmission_twin retransmission_twin.c)
+ihs_add_test(retransmission test_retransmission.c)
 target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihs-test-session)

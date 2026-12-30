@@ -165,6 +165,3 @@ bool IHS_SessionSendControlMessage(IHS_Session *session, EStreamControlMessage t
  *   early-return false when this is false. Mirrors Steam's BStreamingInput().
  */
 bool IHS_SessionInputEnabled(IHS_Session *session);
-
-bool IHS_SessionCancelRetransmission(IHS_Session *session, IHS_SessionChannelId channelId, uint16_t packetId,
-                                     uint16_t fragmentId);
