@@ -25,6 +25,8 @@
 
 #pragma once
 
+#include <stdatomic.h>
+
 #include "ihslib/session.h"
 #include "base.h"
 #include "packet.h"
@@ -59,7 +61,11 @@ typedef enum IHS_SessionConnectionState {
 } IHS_SessionConnectionState;
 
 typedef struct IHS_SessionState {
-    IHS_SessionConnectionState connectionState;
+    /**
+     * Written by the worker only. Atomic, as every input function reads it on the application's threads, some with
+     * locks held that the worker takes too.
+     */
+    _Atomic(IHS_SessionConnectionState) connectionState;
     int mtu;
     uint8_t connectionId;
     uint8_t hostConnectionId;
@@ -68,9 +74,9 @@ typedef struct IHS_SessionState {
      * session creation since the streaming request asked for all three; the server
      * confirms (or vetoes) via OnSetClientConfig. Mirrors Steam's BStreamingInput /
      * BStreamingAudio / BStreamingVideo accessors reading from
-     * clientConfig.enable_*_streaming.
+     * clientConfig.enable_*_streaming. Input is atomic for the same reason as the connection state.
      */
-    bool streamingInput;
+    atomic_bool streamingInput;
     bool streamingAudio;
     bool streamingVideo;
 } IHS_SessionState;
@@ -112,6 +118,15 @@ struct IHS_Session {
         int dy;
     } mouseMotion;
     struct IHS_FrameStatsAggregator *frameStats;
+    /**
+     * Most recent activity reported by the host. Written from the control channel thread and read
+     * by IHS_SessionGetActivity from any thread, both under the base lock. `valid` stays false
+     * until the host reports one.
+     */
+    struct {
+        IHS_SessionActivityInfo info;
+        bool valid;
+    } activity;
     struct {
         const IHS_StreamSessionCallbacks *session;
         const IHS_StreamAudioCallbacks *audio;
@@ -132,13 +147,19 @@ struct IHS_Session {
 
 void IHS_SessionInterrupt(IHS_Session *session);
 
+/**
+ * Record the activity reported by the host and notify the application. Internal: called from the
+ * control channel on CSetActivityMsg.
+ */
+void IHS_SessionSetActivity(IHS_Session *session, const IHS_SessionActivityInfo *info);
+
 bool IHS_SessionSendPacket(IHS_Session *session, IHS_SessionPacket *packet);
 
 /**
  * Add packet to send queue
  * @param session Session instance
  * @param packet Packet
- * @param retransmit If true, the packet will be retransmitted 10 times before cancellation
+ * @param retransmit If true, the packet will be sent again until the host acknowledges it
  * @return
  */
 bool IHS_SessionQueuePacket(IHS_Session *session, IHS_SessionPacket *packet, bool retransmit);
@@ -150,6 +171,3 @@ bool IHS_SessionSendControlMessage(IHS_Session *session, EStreamControlMessage t
  *   early-return false when this is false. Mirrors Steam's BStreamingInput().
  */
 bool IHS_SessionInputEnabled(IHS_Session *session);
-
-bool IHS_SessionCancelRetransmission(IHS_Session *session, IHS_SessionChannelId channelId, uint16_t packetId,
-                                     uint16_t fragmentId);

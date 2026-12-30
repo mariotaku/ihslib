@@ -49,6 +49,8 @@ typedef struct IHS_QueueItem {
 
 static void SessionRecvCallback(IHS_Base *base, const IHS_SocketAddress *address, IHS_Buffer *data);
 
+static void OnNACK(IHS_Session *session, const IHS_SessionPacket *packet);
+
 static void SessionInitialized(IHS_Base *base, void *context);
 
 static void SessionFinalized(IHS_Base *base, void *context);
@@ -184,11 +186,6 @@ bool IHS_SessionSendControlMessage(IHS_Session *session, EStreamControlMessage t
     return IHS_SessionChannelControlSend(channel, type, message, IHS_PACKET_ID_NEXT);
 }
 
-bool IHS_SessionCancelRetransmission(IHS_Session *session, IHS_SessionChannelId channelId, uint16_t packetId,
-                                     uint16_t fragmentId) {
-    return IHS_RetransmissionCancel(&session->retransmission, channelId, packetId, fragmentId);
-}
-
 void IHS_SessionHIDAddProvider(IHS_Session *session, IHS_HIDProvider *provider) {
     IHS_BaseLock(&session->base);
     IHS_HIDManagerAddProvider(session->hidManager, provider);
@@ -211,9 +208,10 @@ static void SessionRecvCallback(IHS_Base *base, const IHS_SocketAddress *address
 
     IHS_SessionChannelId channelId = packet.header.channelId;
     IHS_SessionPacketType packetType = packet.header.type;
-    if (packetType == IHS_SessionPacketTypeACK || packetType == IHS_SessionPacketTypeNACK) {
-        // Stop retransmission task
-        IHS_SessionCancelRetransmission(session, channelId, packet.header.packetId, packet.header.fragmentId);
+    if (packetType == IHS_SessionPacketTypeACK) {
+        IHS_RetransmissionAcknowledge(&session->retransmission, channelId, packet.header.packetId);
+    } else if (packetType == IHS_SessionPacketTypeNACK) {
+        OnNACK(session, &packet);
     }
     IHS_SessionChannel *channel = IHS_SessionChannelFor(session, channelId);
     if (channel != NULL) {
@@ -223,6 +221,29 @@ static void SessionRecvCallback(IHS_Base *base, const IHS_SocketAddress *address
                        channelId);
     }
     IHS_SessionPacketClear(&packet, true);
+}
+
+/**
+ * The host misses a packet, and tells which ones it has: CStreamChannel::HandleNackPacket @ 0x25b134. The missing ones
+ * stay queued, so they are sent again soon anyway.
+ */
+static void OnNACK(IHS_Session *session, const IHS_SessionPacket *packet) {
+    const IHS_Buffer *body = &packet->body;
+    // Timestamp of the newest packet it has, and id of the last one before the gap
+    const size_t bitsOffset = sizeof(uint32_t) + sizeof(uint16_t);
+    if (body->size < bitsOffset) {
+        return;
+    }
+    IHS_SessionChannelId channelId = packet->header.channelId;
+    uint16_t lastInOrder;
+    IHS_ReadUInt16LE(IHS_BufferPointerAt(body, sizeof(uint32_t)), &lastInOrder);
+    IHS_RetransmissionAcknowledge(&session->retransmission, channelId, lastInOrder);
+    // One bit per packet, from the one in the header on
+    for (size_t i = 0; i < (body->size - bitsOffset) * 8; i++) {
+        if (*IHS_BufferPointerAt(body, bitsOffset + i / 8) & (1 << (i % 8))) {
+            IHS_RetransmissionCancel(&session->retransmission, channelId, (uint16_t) (packet->header.packetId + i));
+        }
+    }
 }
 
 static void SessionInitialized(IHS_Base *base, void *context) {
@@ -287,8 +308,8 @@ static void SessionSendWorker(void *context) {
         IHS_MutexUnlock(session->sendQueueMutex);
 
         if (!IHS_SessionSendPacket(session, &queued->packet)) {
-            // A packet the socket refuses looks exactly like one the peer ignores: both retransmit
-            // to the attempt limit and vanish. No errno here — IHS_BaseSend returns false without
+            // A packet the socket refuses looks exactly like one the peer ignores: both are sent again
+            // until the session gives up. No errno here — IHS_BaseSend returns false without
             // any syscall when the socket is already closed, and takes a lock either way, so the
             // value would be stale as often as not.
             IHS_SessionLog(session, IHS_LogLevelWarn, "Session",

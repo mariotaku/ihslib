@@ -51,6 +51,15 @@ IHS_Timer *IHS_TimerCreate();
  */
 void IHS_TimerDestroy(IHS_Timer *timer);
 
+/**
+ * Schedule a task.
+ *
+ * Don't call this, or stop a task, while holding a lock that a task of this timer takes too, such as the client's.
+ * Tasks run with the timer's own lock held, so the two threads would wait for each other forever.
+ * @param run Returns the milliseconds until the next run, or 0 to end the task
+ * @param end Called after the last run. Optional
+ * @param timeout Milliseconds until the first run
+ */
 IHS_TimerTask *IHS_TimerTaskStart(IHS_Timer *timer, IHS_TimerRunFunction *run, IHS_TimerEndFunction *end,
                                   uint64_t timeout, void *context);
 
@@ -65,6 +74,12 @@ void IHS_TimerTaskStop(IHS_TimerTask *task);
  * @param task Timer task to stop
  */
 void IHS_TimerTaskStopImmediate(IHS_TimerTask *task);
+
+/**
+ * Stop and free all tasks with this function and context immediately. Use this if a task may end on another thread: a
+ * pointer to it can't be trusted then, not even the one IHS_TimerTaskStart has just returned.
+ */
+void IHS_TimerStopTasks(IHS_Timer *timer, IHS_TimerRunFunction *run, void *context);
 
 /**
  * Called when a task is scheduled, so an owner blocked waiting on the previous deadline can be woken

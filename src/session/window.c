@@ -117,8 +117,8 @@ bool IHS_SessionPacketsWindowAdd(IHS_SessionPacketsWindow *window, IHS_SessionPa
     if (tailOffset > window->capacity) {
         return true;
     }
-    /* Large offset means overflow, abort processing and hangup */
-    if (tailOffset > (int) IHS_SessionPacketsWindowAvailable(window)) {
+    /* Doesn't fit. One slot stays free here too: a full window would read as empty, and the gap in it as received. */
+    if (tailOffset >= (int) IHS_SessionPacketsWindowAvailable(window)) {
         return false;
     }
     const int writePos = (window->tail.pos + tailOffset + window->capacity) % window->capacity;
@@ -264,6 +264,26 @@ uint16_t IHS_SessionPacketsWindowDiscard(IHS_SessionPacketsWindow *window, uint3
 
 void IHS_SessionPacketsWindowReleaseFrame(IHS_SessionFrame *frame) {
     IHS_SessionFrameClear(frame, false);
+}
+
+void IHS_SessionPacketsWindowExpect(IHS_SessionPacketsWindow *window, uint16_t firstId) {
+    assert(window->tail.pos < 0);
+    /* Empty, with the next packet going into the first slot */
+    window->head.pos = window->capacity;
+    window->tail.pos = window->capacity - 1;
+    window->tail.id = (uint16_t) (firstId - 1);
+}
+
+uint16_t IHS_SessionPacketsWindowLastInOrder(const IHS_SessionPacketsWindow *window) {
+    uint16_t size = IHS_SessionPacketsWindowSize(window);
+    uint16_t last = (uint16_t) (window->tail.id - size);
+    for (int i = window->head.pos, j = window->head.pos + size; i < j; i++) {
+        if (!FrameItemIsUsed(&window->data[i % window->capacity])) {
+            break;
+        }
+        last++;
+    }
+    return last;
 }
 
 uint16_t IHS_SessionPacketsWindowAvailable(const IHS_SessionPacketsWindow *window) {

@@ -30,218 +30,226 @@
 #include <assert.h>
 
 #define RETRANSMISSION_INTERVAL 10
-#define RETRANSMISSION_ATTEMPTS 20
+/* Only the oldest packets are sent again. The host needs those first, and a long outage mustn't flood the network. */
+#define RETRANSMISSION_WINDOW 128
+/* Steam ends a connection after this long without anything from the peer */
+#define RETRANSMISSION_TIMEOUT 15000
 
-#define CANCELLED_RING_SIZE (sizeof(((IHS_SessionRetransmission *) 0)->cancelled) / \
-                             sizeof(((IHS_SessionRetransmission *) 0)->cancelled[0]))
-/**
- * How long a cancelled identity stays eligible to suppress a twin. A twin is already in the send
- * queue when its identity is recorded, so the real window is sub-millisecond; the full retransmit
- * lifetime is a generous bound that still keeps a stale entry from suppressing a legitimate
- * retransmission of a wrapped-around packetId.
+/*
+ * Waits before the tries, the last one for all further ones. Steam waits 1.25 round trips, 62.5 ms at most, and never
+ * gives up on a packet. It limits its bandwidth too, which we don't, so the wait grows here.
  */
-#define CANCELLED_MAX_AGE (RETRANSMISSION_INTERVAL * RETRANSMISSION_ATTEMPTS)
+static const uint64_t RetryWaits[] = {10, 20, 40, 60};
+
+#define RETRY_WAITS (sizeof(RetryWaits) / sizeof(RetryWaits[0]))
 
 typedef struct IHS_QueueItem {
     IHS_SessionPacket packet;
-    IHS_TimerTask *task;
-    IHS_SessionRetransmission *retransmission;
+    uint64_t nextTry;
+    uint32_t tries;
 } PendingRetransmission;
 
 typedef struct RetransmissionQuery {
     IHS_SessionChannelId channelId;
     uint16_t packetId;
-    uint16_t fragmentId;
 } RetransmissionQuery;
 
-static void RetransmissionQueueItemDestroy(PendingRetransmission *item, void *context);
+typedef struct ResendPass {
+    IHS_SessionRetransmission *retransmission;
+    uint64_t now;
+    int position;
+} ResendPass;
 
 static uint64_t RetransmissionTimerRun(int runCount, void *context);
 
-static void RetransmissionTimerEnd(void *context);
+static void ResendIfDue(PendingRetransmission *item, void *context);
 
-static bool RetransmissionIdenticalPredicate(PendingRetransmission *item, void *context);
+static bool CopyPacket(const IHS_SessionPacket *from, IHS_SessionPacket *to);
+
+static void PendingDestroy(PendingRetransmission *item, void *context);
 
 static bool RetransmissionPacketPredicate(PendingRetransmission *item, void *context);
 
-static void CancelledRecord(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
-                            uint16_t packetId, uint16_t fragmentId);
+static bool RetransmissionUpToPredicate(PendingRetransmission *item, void *context);
 
-static bool CancelledTake(IHS_SessionRetransmission *retransmission, const IHS_SessionPacketHeader *header);
+static void Remove(IHS_SessionRetransmission *retransmission, IHS_QueuePredicateFunction *predicate,
+                   RetransmissionQuery *query);
+
+static bool IsAcknowledged(const IHS_SessionRetransmission *retransmission, const IHS_SessionPacketHeader *header);
+
+static inline bool IsUpTo(uint16_t packetId, uint16_t last);
 
 void IHS_RetransmissionInit(IHS_SessionRetransmission *retransmission, IHS_Session *session) {
     retransmission->session = session;
     retransmission->lock = IHS_MutexCreate();
     retransmission->queue = IHS_QueueCreate(sizeof(PendingRetransmission));
-    memset(retransmission->cancelled, 0, sizeof(retransmission->cancelled));
-    retransmission->cancelledHead = 0;
+    memset(retransmission->acknowledged, 0, sizeof(retransmission->acknowledged));
+    retransmission->waitingSince = 0;
+    retransmission->running = false;
+    retransmission->gaveUp = false;
 }
 
 void IHS_RetransmissionDeinit(IHS_SessionRetransmission *retransmission) {
-    IHS_MutexLock(retransmission->lock);
-    // The timers must already be gone: IHS_TimerDestroy runs every task's end function, and
-    // RetransmissionTimerEnd both unqueues and frees its item, so the queue is empty by now.
-    // If it were not, RetransmissionQueueItemDestroy would stop the task, RetransmissionTimerEnd
-    // would free the node, and IHS_QueueDestroy would free it a second time. Keep
-    // IHS_TimerDestroy ahead of this call in IHS_SessionDestroy.
-    assert(IHS_QueueIsEmpty(retransmission->queue));
-    IHS_QueueDestroy(retransmission->queue, RetransmissionQueueItemDestroy, retransmission);
-    IHS_MutexUnlock(retransmission->lock);
+    // The timers are gone by now, so nothing else looks at the queue
+    IHS_QueueDestroy(retransmission->queue, PendingDestroy, retransmission);
     IHS_MutexDestroy(retransmission->lock);
 }
 
 bool IHS_RetransmissionQueue(IHS_SessionRetransmission *retransmission, IHS_SessionPacket *packet) {
     assert(packet->body.data != NULL);
     assert(packet->body.offset == IHS_PACKET_HEADER_SIZE);
-    // RetransmissionTimerRun already declines to re-queue at the limit, so this is a backstop for
-    // a caller that queues an exhausted packet directly. It warns where the decision is made.
-    if (packet->header.retransmitCount >= RETRANSMISSION_ATTEMPTS) {
-        return false;
-    }
-    // A retransmission only becomes visible to Cancel here, on the send worker, long after the
-    // timer decided to send it. If its ACK landed in between, this is a twin of a packet the host
-    // already has. Only a retransmission can be one: a first send carries retransmitCount 0 and
-    // its identity has had no chance to be cancelled.
-    if (packet->header.retransmitCount > 0 && CancelledTake(retransmission, &packet->header)) {
-        IHS_SessionLog(retransmission->session, IHS_LogLevelVerbose, "Retransmission",
-                       "Dropping cancelled Packet(channelId=%u, packetId=%u, fragmentId=%u)",
+    PendingRetransmission *pending = IHS_QueueItemObtain(retransmission->queue);
+    if (!CopyPacket(packet, &pending->packet)) {
+        IHS_QueueItemFree(pending);
+        IHS_SessionLog(retransmission->session, IHS_LogLevelWarn, "Retransmission",
+                       "No memory to keep Packet(channelId=%u, packetId=%u, fragmentId=%u)",
                        packet->header.channelId, packet->header.packetId, packet->header.fragmentId);
         return false;
     }
-    PendingRetransmission *pending = IHS_QueueItemObtain(retransmission->queue);
-    pending->packet = *packet;
-    pending->retransmission = retransmission;
-    pending->packet.header.retransmitCount++;
-    IHS_BufferTransferOwnership(&packet->body, &pending->packet.body);
-    pending->task = IHS_TimerTaskStart(retransmission->session->base.timers, RetransmissionTimerRun, RetransmissionTimerEnd,
-                                       RETRANSMISSION_INTERVAL, pending);
     IHS_MutexLock(retransmission->lock);
+    // The packet has been sent by now, so its ACK may have come already.
+    if (retransmission->gaveUp || IsAcknowledged(retransmission, &packet->header)) {
+        IHS_MutexUnlock(retransmission->lock);
+        IHS_SessionPacketClear(&pending->packet, true);
+        IHS_QueueItemFree(pending);
+        return false;
+    }
+    uint64_t now = IHS_TimerNow();
+    if (IHS_QueueIsEmpty(retransmission->queue)) {
+        retransmission->waitingSince = now;
+    }
+    pending->tries = 0;
+    pending->nextTry = now + RetryWaits[0];
     IHS_QueueAppend(retransmission->queue, pending);
+    bool start = !retransmission->running;
+    retransmission->running = true;
     IHS_MutexUnlock(retransmission->lock);
     IHS_SessionLog(retransmission->session, IHS_LogLevelVerbose, "Retransmission",
-                   "Queued Packet(channelId=%u, packetId=%u, fragmentId=%u), retransmitCount=%u",
-                   pending->packet.header.channelId, pending->packet.header.packetId,
-                   pending->packet.header.fragmentId, pending->packet.header.retransmitCount);
+                   "Queued Packet(channelId=%u, packetId=%u, fragmentId=%u)",
+                   packet->header.channelId, packet->header.packetId, packet->header.fragmentId);
+    // Not with the lock held, because the task takes it with the timer's own lock held
+    if (start) {
+        IHS_TimerTaskStart(retransmission->session->base.timers, RetransmissionTimerRun, NULL,
+                           RETRANSMISSION_INTERVAL, retransmission);
+    }
     return true;
 }
 
-bool IHS_RetransmissionCancel(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
-                              uint16_t packetId, uint16_t fragmentId) {
-    RetransmissionQuery query = {
-            .channelId = channelId,
-            .packetId = packetId,
-            .fragmentId = fragmentId,
-    };
+void IHS_RetransmissionAcknowledge(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
+                                   uint16_t packetId) {
+    RetransmissionQuery query = {.channelId = channelId, .packetId = packetId};
     IHS_MutexLock(retransmission->lock);
-    PendingRetransmission *match = IHS_QueuePollBy(retransmission->queue, RetransmissionPacketPredicate, &query);
-    IHS_MutexUnlock(retransmission->lock);
-    if (match == NULL) {
-        // Nothing queued under this identity. Either the packet was never retransmittable, or a
-        // retransmission of it is mid-handoff between the timer and the send worker — indis-
-        // tinguishable from here, so record it and let IHS_RetransmissionQueue decide. Recording
-        // only on a miss keeps the ring from churning through every ordinary ACK.
-        CancelledRecord(retransmission, channelId, packetId, fragmentId);
-        return false;
-    } else if (match->task != NULL) {
-        IHS_SessionLog(retransmission->session, IHS_LogLevelVerbose, "Retransmission",
-                       "Cancelling Packet(channelId=%u, packetId=%u, fragmentId=%u), retransmitCount=%u",
-                       channelId, packetId, fragmentId, match->packet.header.retransmitCount);
-        IHS_TimerTask *task = match->task;
-        match->task = NULL;
-        IHS_TimerTaskStopImmediate(task);
+    IHS_RetransmissionAcknowledged *acknowledged = &retransmission->acknowledged[channelId];
+    if (!acknowledged->valid || !IsUpTo(packetId, acknowledged->packetId)) {
+        acknowledged->valid = true;
+        acknowledged->packetId = packetId;
     }
-    return true;
+    Remove(retransmission, RetransmissionUpToPredicate, &query);
+    IHS_MutexUnlock(retransmission->lock);
 }
 
-static void RetransmissionQueueItemDestroy(PendingRetransmission *item, void *context) {
-    (void) context;
-    IHS_TimerTask *task = item->task;
-    item->task = NULL;
-    if (task != NULL) {
-        IHS_TimerTaskStopImmediate(task);
-    }
+void IHS_RetransmissionCancel(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
+                              uint16_t packetId) {
+    RetransmissionQuery query = {.channelId = channelId, .packetId = packetId};
+    IHS_MutexLock(retransmission->lock);
+    Remove(retransmission, RetransmissionPacketPredicate, &query);
+    IHS_MutexUnlock(retransmission->lock);
 }
 
 static uint64_t RetransmissionTimerRun(int runCount, void *context) {
     (void) runCount;
-    PendingRetransmission *pending = context;
-    IHS_SessionRetransmission *retransmission = pending->retransmission;
-    IHS_SessionPacket *packet = &pending->packet;
-    bool retransmit = packet->header.retransmitCount < RETRANSMISSION_ATTEMPTS;
-    if (!retransmit) {
-        // Twenty unacknowledged copies of one packet is not a lossy link, it is a packet the peer
-        // never accepts. This is the last trace of a control message that never landed, and the
-        // decision is made here — IHS_RetransmissionQueue is not even called once we stop asking
-        // for a retransmit, so warning there would say nothing.
-        IHS_SessionLog(retransmission->session, IHS_LogLevelWarn, "Retransmission",
-                       "Giving up on Packet(channelId=%u, packetId=%u, fragmentId=%u) after %u attempts",
-                       packet->header.channelId, packet->header.packetId, packet->header.fragmentId,
-                       RETRANSMISSION_ATTEMPTS);
-    }
-    IHS_SessionQueuePacket(retransmission->session, packet, retransmit);
-    assert(packet->body.data == NULL);
-    return 0;
-}
-
-static void RetransmissionTimerEnd(void *context) {
-    PendingRetransmission *pending = context;
-    IHS_SessionRetransmission *retransmission = pending->retransmission;
-    IHS_SessionLog(retransmission->session, IHS_LogLevelVerbose, "Retransmission",
-                   "Timer ended for Packet(channelId=%u, packetId=%u, fragmentId=%u), retransmitCount=%u",
-                   pending->packet.header.channelId, pending->packet.header.packetId, pending->packet.header.fragmentId,
-                   pending->packet.header.retransmitCount);
+    IHS_SessionRetransmission *retransmission = context;
     IHS_MutexLock(retransmission->lock);
-    IHS_QueuePollBy(retransmission->queue, RetransmissionIdenticalPredicate, pending);
+    if (retransmission->gaveUp || IHS_QueueIsEmpty(retransmission->queue)) {
+        retransmission->running = false;
+        IHS_MutexUnlock(retransmission->lock);
+        return 0;
+    }
+    uint64_t now = IHS_TimerNow();
+    if (now - retransmission->waitingSince > RETRANSMISSION_TIMEOUT) {
+        retransmission->gaveUp = true;
+        IHS_MutexUnlock(retransmission->lock);
+        IHS_SessionLog(retransmission->session, IHS_LogLevelWarn, "Retransmission",
+                       "Nothing acknowledged for %u ms, disconnecting", RETRANSMISSION_TIMEOUT);
+        IHS_SessionDisconnect(retransmission->session);
+        // End on the next run: a task that starts another one and ends in the same run can lose the new task
+        return RETRANSMISSION_INTERVAL;
+    }
+    ResendPass pass = {.retransmission = retransmission, .now = now};
+    IHS_QueueForEach(retransmission->queue, ResendIfDue, &pass);
     IHS_MutexUnlock(retransmission->lock);
-    IHS_SessionPacketClear(&pending->packet, true);
-    IHS_QueueItemFree(pending);
+    return RETRANSMISSION_INTERVAL;
 }
 
-static bool RetransmissionIdenticalPredicate(PendingRetransmission *item, void *context) {
-    return item == context;
+static void ResendIfDue(PendingRetransmission *item, void *context) {
+    ResendPass *pass = context;
+    if (pass->position++ >= RETRANSMISSION_WINDOW || pass->now < item->nextTry) {
+        return;
+    }
+    if (item->tries < UINT32_MAX) {
+        item->tries++;
+    }
+    item->nextTry = pass->now + RetryWaits[item->tries < RETRY_WAITS ? item->tries : RETRY_WAITS - 1];
+    if (item->packet.header.retransmitCount < UINT8_MAX) {
+        item->packet.header.retransmitCount++;
+    }
+    IHS_Session *session = pass->retransmission->session;
+    IHS_SessionPacket copy;
+    if (!CopyPacket(&item->packet, &copy)) {
+        IHS_SessionLog(session, IHS_LogLevelWarn, "Retransmission",
+                       "No memory to send Packet(channelId=%u, packetId=%u, fragmentId=%u) again",
+                       item->packet.header.channelId, item->packet.header.packetId, item->packet.header.fragmentId);
+        return;
+    }
+    IHS_SessionQueuePacket(session, &copy, false);
+}
+
+/* Only as large as the packet needs: thousands of them may wait, and the original buffers are 2 KB each. */
+static bool CopyPacket(const IHS_SessionPacket *from, IHS_SessionPacket *to) {
+    size_t suffix = from->header.hasCrc ? 4 : 0;
+    size_t capacity = IHS_PACKET_HEADER_SIZE + from->body.size + suffix;
+    to->header = from->header;
+    to->crc = from->crc;
+    IHS_BufferInit(&to->body, capacity, capacity);
+    if (!IHS_BufferEnsureCapacityExact(&to->body, capacity)) {
+        return false;
+    }
+    memset(to->body.data, 0, capacity);
+    memcpy(to->body.data + IHS_PACKET_HEADER_SIZE, from->body.data + from->body.offset, from->body.size);
+    to->body.offset = IHS_PACKET_HEADER_SIZE;
+    to->body.size = from->body.size;
+    to->body.suffix = suffix;
+    return true;
+}
+
+static void PendingDestroy(PendingRetransmission *item, void *context) {
+    IHS_SessionRetransmission *retransmission = context;
+    // Whatever leaves the queue is progress
+    retransmission->waitingSince = IHS_TimerNow();
+    IHS_SessionPacketClear(&item->packet, true);
 }
 
 static bool RetransmissionPacketPredicate(PendingRetransmission *item, void *context) {
-    RetransmissionQuery *query = context;
-    return item->packet.header.channelId == query->channelId &&
-           item->packet.header.packetId == query->packetId &&
-           item->packet.header.fragmentId == query->fragmentId;
+    const RetransmissionQuery *query = context;
+    return item->packet.header.channelId == query->channelId && item->packet.header.packetId == query->packetId;
 }
 
-static void CancelledRecord(IHS_SessionRetransmission *retransmission, IHS_SessionChannelId channelId,
-                            uint16_t packetId, uint16_t fragmentId) {
-    IHS_MutexLock(retransmission->lock);
-    IHS_RetransmissionCancelled *slot = &retransmission->cancelled[retransmission->cancelledHead];
-    slot->channelId = channelId;
-    slot->packetId = packetId;
-    slot->fragmentId = fragmentId;
-    slot->cancelledAt = IHS_TimerNow();
-    slot->valid = true;
-    retransmission->cancelledHead = (retransmission->cancelledHead + 1) % CANCELLED_RING_SIZE;
-    IHS_MutexUnlock(retransmission->lock);
+static bool RetransmissionUpToPredicate(PendingRetransmission *item, void *context) {
+    const RetransmissionQuery *query = context;
+    return item->packet.header.channelId == query->channelId && IsUpTo(item->packet.header.packetId, query->packetId);
 }
 
-/** Consume a matching entry, so one cancel suppresses exactly one twin. */
-static bool CancelledTake(IHS_SessionRetransmission *retransmission, const IHS_SessionPacketHeader *header) {
-    uint64_t now = IHS_TimerNow();
-    bool taken = false;
-    IHS_MutexLock(retransmission->lock);
-    for (size_t i = 0; i < CANCELLED_RING_SIZE; i++) {
-        IHS_RetransmissionCancelled *slot = &retransmission->cancelled[i];
-        if (!slot->valid) {
-            continue;
-        }
-        if (now - slot->cancelledAt > CANCELLED_MAX_AGE) {
-            slot->valid = false;
-            continue;
-        }
-        if (slot->channelId == header->channelId && slot->packetId == header->packetId &&
-            slot->fragmentId == header->fragmentId) {
-            slot->valid = false;
-            taken = true;
-            break;
-        }
-    }
-    IHS_MutexUnlock(retransmission->lock);
-    return taken;
+static void Remove(IHS_SessionRetransmission *retransmission, IHS_QueuePredicateFunction *predicate,
+                   RetransmissionQuery *query) {
+    IHS_QueuePollEach(retransmission->queue, predicate, query, PendingDestroy, retransmission);
+}
+
+static bool IsAcknowledged(const IHS_SessionRetransmission *retransmission, const IHS_SessionPacketHeader *header) {
+    const IHS_RetransmissionAcknowledged *acknowledged = &retransmission->acknowledged[header->channelId];
+    return acknowledged->valid && IsUpTo(header->packetId, acknowledged->packetId);
+}
+
+/** Packet ids wrap around, so only their distance tells which one is older. */
+static inline bool IsUpTo(uint16_t packetId, uint16_t last) {
+    return (int16_t) (packetId - last) <= 0;
 }

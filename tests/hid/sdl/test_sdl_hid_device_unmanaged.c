@@ -129,18 +129,29 @@ int main(int argc, char *argv[]) {
     IHS_Buffer buffer = IHS_BUFFER_INIT(256, 256);
 
     const static uint8_t getDeviceReport[21] = {0x04};
-    IHS_HIDDeviceGetFeatureReport(device, getDeviceReport, 21, &buffer, 65);
+    // getFeatureReport returns a byte count, not 0-on-success: the host takes the return value as
+    // the length of the data attached to the response, so a successful fetch must be positive.
+    int featureLen = IHS_HIDDeviceGetFeatureReport(device, getDeviceReport, 21, &buffer, 65);
+    assert(featureLen > 0);
+    assert((size_t) featureLen == buffer.size);
+    // Report id echoed back, then the 20-byte DeviceFeatureReport payload.
+    assert(featureLen == 21);
+    assert(IHS_BufferPointerAt(&buffer, 0)[0] == 0x04);
 
     const uint8_t *report = IHS_BufferPointerAt(&buffer, 1);
     assert(report[0] == true);
     assert(report[1] == false);
 
-    IHS_HIDDeviceRead(device, &buffer, 30, 10);
-
     // A read the buffer can't hold fails, and writes nothing
-    IHS_Buffer limited = IHS_BUFFER_INIT(0, 255);
+    IHS_Buffer limited = IHS_BUFFER_INIT(0, 40);
     assert(IHS_HIDDeviceRead(device, &limited, 300, 10) < 0);
     assert(limited.size == 0);
+    IHS_BufferClear(&limited, true);
+
+    // It isn't lost, and asking for more than there is does no harm
+    limited = (IHS_Buffer) IHS_BUFFER_INIT(0, 255);
+    assert(IHS_HIDDeviceRead(device, &limited, 300, 10) == 48);
+    assert(limited.size == 48);
     IHS_BufferClear(&limited, true);
 
     const uint8_t sendFeatureReport[21] = {0};

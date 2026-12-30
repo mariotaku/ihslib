@@ -38,6 +38,29 @@ if (NOT MBEDTLS_FOUND)
     find_package(OpenSSL)
 endif ()
 
+# Before any target: they only apply to targets added after them
+if (IHSLIB_SANITIZE_ADDRESS AND IHSLIB_SANITIZE_THREAD)
+    message(FATAL_ERROR "IHSLIB_SANITIZE_ADDRESS and IHSLIB_SANITIZE_THREAD are mutually exclusive")
+endif ()
+
+if (IHSLIB_SANITIZE_ADDRESS)
+    add_compile_definitions(IHSLIB_SANITIZE_ADDRESS)
+    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=address -static-libasan)
+endif ()
+
+if (IHSLIB_SANITIZE_THREAD)
+    add_compile_definitions(IHSLIB_SANITIZE_THREAD)
+    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=thread)
+endif ()
+
+if (IHSLIB_SANITIZE_UNDEFINED)
+    add_compile_definitions(IHSLIB_SANITIZE_UNDEFINED)
+    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)
+    add_link_options(-fsanitize=undefined)
+endif ()
+
 add_library(ihslib)
 add_subdirectory(src)
 
@@ -65,28 +88,6 @@ elseif (OPENSSL_FOUND)
 endif ()
 
 add_subdirectory(src/hid)
-
-if (IHSLIB_SANITIZE_ADDRESS AND IHSLIB_SANITIZE_THREAD)
-    message(FATAL_ERROR "IHSLIB_SANITIZE_ADDRESS and IHSLIB_SANITIZE_THREAD are mutually exclusive")
-endif ()
-
-if (IHSLIB_SANITIZE_ADDRESS)
-    add_compile_definitions(IHSLIB_SANITIZE_ADDRESS)
-    add_compile_options(-fsanitize=address -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address -static-libasan)
-endif ()
-
-if (IHSLIB_SANITIZE_THREAD)
-    add_compile_definitions(IHSLIB_SANITIZE_THREAD)
-    add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=thread)
-endif ()
-
-if (IHSLIB_SANITIZE_UNDEFINED)
-    add_compile_definitions(IHSLIB_SANITIZE_UNDEFINED)
-    add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=undefined)
-endif ()
 
 if (IHSLIB_SAMPLES)
     add_subdirectory(samples)

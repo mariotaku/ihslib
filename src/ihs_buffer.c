@@ -168,7 +168,9 @@ uint8_t *IHS_BufferPointerForAppend(IHS_Buffer *buffer, size_t appendSize) {
 
 uint8_t *IHS_BufferSuffixPointer(IHS_Buffer *buffer) {
     assert(buffer->suffix > 0);
-    return IHS_BufferPointerAt(buffer, buffer->size);
+    assert(IHS_BufferUsedSize(buffer) <= buffer->capacity);
+    // Not through IHS_BufferPointerAt: the suffix starts where the body may end, in a buffer with no room to spare
+    return &buffer->data[buffer->offset + buffer->size];
 }
 
 size_t IHS_BufferAppend(IHS_Buffer *buffer, const IHS_Buffer *data) {
@@ -181,7 +183,10 @@ size_t IHS_BufferAppendMem(IHS_Buffer *buffer, const uint8_t *data, size_t dataL
     if (dst == NULL) {
         return 0;
     }
-    memcpy(dst, data, dataLen);
+    // Not even an empty copy may come from a null pointer
+    if (dataLen > 0) {
+        memcpy(dst, data, dataLen);
+    }
     buffer->size += dataLen;
     return dataLen;
 }
@@ -192,7 +197,9 @@ size_t IHS_BufferWriteMem(IHS_Buffer *buffer, size_t position, const uint8_t *sr
         return 0;
     }
     uint8_t *dst = IHS_BufferPointerAt(buffer, position);
-    memcpy(dst, src, srcLen);
+    if (srcLen > 0) {
+        memcpy(dst, src, srcLen);
+    }
     if (buffer->size < writeEnd) {
         buffer->size = writeEnd;
     }

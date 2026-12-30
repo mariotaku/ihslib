@@ -202,11 +202,10 @@ bool IHS_SessionChannelQueueFrame(IHS_SessionChannel *channel, IHS_SessionFrame 
     return ret;
 }
 
-void IHS_SessionChannelPacketAck(IHS_SessionChannel *channel, int32_t packetId, bool ok) {
+void IHS_SessionChannelPacketAck(IHS_SessionChannel *channel, int32_t packetId, uint32_t timestamp) {
     IHS_SessionPacket packet;
-    IHS_SessionPacketType type = ok ? IHS_SessionPacketTypeACK : IHS_SessionPacketTypeNACK;
-    if (IHS_SessionChannelInitializePacket(channel, &packet, type, true, packetId) &&
-        IHS_BufferAppendUInt32LE(&packet.body, IHS_SessionPacketTimestamp()) != 0) {
+    if (IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeACK, true, packetId) &&
+        IHS_BufferAppendUInt32LE(&packet.body, timestamp) != 0) {
         IHS_SessionChannelQueuePacket(channel, &packet, false);
     } else {
         IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Channel", "No memory for ACK of packet %d", packetId);

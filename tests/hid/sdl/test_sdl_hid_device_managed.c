@@ -121,7 +121,14 @@ int main(int argc, char *argv[]) {
     IHS_Buffer buffer = IHS_BUFFER_INIT(256, 256);
 
     const static uint8_t getDeviceReport[21] = {0x04};
-    IHS_HIDDeviceGetFeatureReport(device, getDeviceReport, 21, &buffer, 65);
+    // getFeatureReport returns a byte count, not 0-on-success: the host takes the return value as
+    // the length of the data attached to the response, so a successful fetch must be positive.
+    int featureLen = IHS_HIDDeviceGetFeatureReport(device, getDeviceReport, 21, &buffer, 65);
+    assert(featureLen > 0);
+    assert((size_t) featureLen == buffer.size);
+    // Report id echoed back, then the 20-byte DeviceFeatureReport payload.
+    assert(featureLen == 21);
+    assert(IHS_BufferPointerAt(&buffer, 0)[0] == 0x04);
 
     const uint8_t *report = IHS_BufferPointerAt(&buffer, 1);
     assert(report[0] == true);
