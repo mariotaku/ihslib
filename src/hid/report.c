@@ -85,11 +85,17 @@ static void Stash(IHS_HIDReportHolder *holder, const uint8_t *current, size_t le
     holder->pendingCurrentLen = len;
 }
 
-// True when `current` is byte-identical to what was last flushed, so a full report carrying it
-// would tell the host nothing it does not already know.
-static bool SameAsLastSent(const IHS_HIDReportHolder *holder, const uint8_t *current, size_t len) {
-    return holder->lastSent != NULL && holder->lastSentLen == len &&
-           memcmp(holder->lastSent, current, len) == 0;
+// Length of the state the host will have once everything added so far is sent. 0 if there is none.
+static size_t NewestLen(const IHS_HIDReportHolder *holder) {
+    return holder->pendingCurrentLen > 0 ? holder->pendingCurrentLen : holder->lastSentLen;
+}
+
+// True when `current` is byte-identical to that state, so a full report carrying it would tell the
+// host nothing new. Comparing with the last flushed state instead would drop the release of a button
+// that was pressed within the same poll tick.
+static bool SameAsNewest(const IHS_HIDReportHolder *holder, const uint8_t *current, size_t len) {
+    const uint8_t *newest = holder->pendingCurrentLen > 0 ? holder->pendingCurrent : holder->lastSent;
+    return newest != NULL && NewestLen(holder) == len && memcmp(newest, current, len) == 0;
 }
 
 void IHS_HIDReportHolderSetReportLength(IHS_HIDReportHolder *holder, size_t reportLen) {
@@ -102,11 +108,11 @@ void IHS_HIDReportHolderRequestFullReport(IHS_HIDReportHolder *holder) {
 
 void IHS_HIDReportHolderAddFull(IHS_HIDReportHolder *holder, const uint8_t *current, size_t len) {
     assert(holder->reportLength >= len);
-    // A full report is self-contained, so one that repeats the last flushed state is pure noise and
+    // A full report is self-contained, so one that repeats the newest state is pure noise and
     // dropping it breaks no chain — this is the memcmp(buf, lastBuffer) drop in SendBuffer @
     // 0x2454ec. A pending full-report request outranks it: the host explicitly asked for the current
     // state, so silence is not an acceptable answer even when nothing changed.
-    if (!holder->fullReportPending && SameAsLastSent(holder, current, len)) {
+    if (!holder->fullReportPending && SameAsNewest(holder, current, len)) {
         return;
     }
     Stash(holder, current, len);
@@ -152,16 +158,15 @@ void IHS_HIDReportHolderAddDelta(IHS_HIDReportHolder *holder, const uint8_t *pre
     // rather than to a caller-held previous.
     // Nothing is lost by not deduping here: those same call sites only add a delta when the bytes
     // actually changed.
+    size_t newestLen = NewestLen(holder);
     Stash(holder, current, len);
     // A latched full-report request cannot be answered with a delta. Steam keeps the flag set until
     // a full report actually goes out rather than treating one delta as having served it.
     // A length change also rules out a delta: the bitmask is indexed by byte position, so it only
     // means anything if both states are the same length. EncodeDelta @ 0x2457ec returns false in
     // that case and the caller falls back to a full report.
-    // Test lastSentLen, not lastSent: the dedup allocates the buffer up front, so a non-NULL
-    // lastSent does not yet mean a state was ever flushed. lastSentLen stays 0 until one is.
     if (holder->fullReportPending || len > holder->reportLength ||
-        (holder->lastSentLen != 0 && holder->lastSentLen != len)) {
+        (newestLen != 0 && newestLen != len)) {
         AppendFull(holder, current, len);
         return;
     }

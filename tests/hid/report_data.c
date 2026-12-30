@@ -108,6 +108,40 @@ static void test_full_report_latch_beats_dedup(void) {
     IHS_HIDReportHolderDeinit(&holder);
 }
 
+// A button pressed and released before the next message ends on the state sent last. The release has to
+// go out anyway, or the host keeps the button pressed.
+static void test_full_release_in_same_message(void) {
+    const uint8_t released[48] = {0};
+    uint8_t pressed[48] = {0};
+    pressed[16] = 0x40;
+
+    IHS_HIDReportHolder holder;
+    IHS_HIDReportHolderInit(&holder, 3);
+    IHS_HIDReportHolderSetReportLength(&holder, 65);
+
+    IHS_HIDReportHolderAddFull(&holder, released, 48);
+    IHS_HIDReportHolderResetMessage(&holder);
+
+    // Each state twice, as from a provider that is polled. The repeats say nothing new.
+    IHS_HIDReportHolderAddFull(&holder, pressed, 48);
+    IHS_HIDReportHolderAddFull(&holder, pressed, 48);
+    IHS_HIDReportHolderAddFull(&holder, released, 48);
+    IHS_HIDReportHolderAddFull(&holder, released, 48);
+    IHS_HIDDeviceReportMessage *report = IHS_HIDReportHolderGetMessage(&holder);
+    assert(report->n_reports == 2);
+    assert(memcmp(report->reports[0]->full_report.data, pressed, 48) == 0);
+    assert(memcmp(report->reports[1]->full_report.data, released, 48) == 0);
+    IHS_HIDReportHolderResetMessage(&holder);
+
+    // The host has the release, so there is nothing to say, but the next press is new
+    IHS_HIDReportHolderAddFull(&holder, released, 48);
+    assert(IHS_HIDReportHolderGetMessage(&holder) == NULL);
+    IHS_HIDReportHolderAddFull(&holder, pressed, 48);
+    assert(IHS_HIDReportHolderGetMessage(&holder)->n_reports == 1);
+
+    IHS_HIDReportHolderDeinit(&holder);
+}
+
 // A latched request cannot be answered with a delta, however small the delta would be.
 static void test_full_report_latch_downgrades_delta(void) {
     uint8_t a[48] = {0};
@@ -191,11 +225,36 @@ static void test_length_change_forces_full(void) {
     IHS_HIDReportHolderDeinit(&holder);
 }
 
+// The same as above, if the other length is still waiting to be sent.
+static void test_length_change_in_same_message(void) {
+    const uint8_t a[48] = {0};
+    uint8_t b[48] = {0};
+    b[16] = 0x40;
+
+    IHS_HIDReportHolder holder;
+    IHS_HIDReportHolderInit(&holder, 3);
+    IHS_HIDReportHolderSetReportLength(&holder, 65);
+
+    IHS_HIDReportHolderAddFull(&holder, a, 48);
+    IHS_HIDReportHolderResetMessage(&holder);
+
+    IHS_HIDReportHolderAddFull(&holder, a, 32);
+    IHS_HIDReportHolderAddDelta(&holder, a, b, 48);
+    IHS_HIDDeviceReportMessage *report = IHS_HIDReportHolderGetMessage(&holder);
+    assert(report->n_reports == 2);
+    assert(report->reports[1]->has_full_report);
+    assert(report->reports[1]->full_report.len == 48);
+
+    IHS_HIDReportHolderDeinit(&holder);
+}
+
 int main() {
     test_full_then_delta();
     test_full_report_latch_beats_dedup();
+    test_full_release_in_same_message();
     test_full_report_latch_downgrades_delta();
     test_delta_only_when_smaller();
     test_length_change_forces_full();
+    test_length_change_in_same_message();
     return 0;
 }
