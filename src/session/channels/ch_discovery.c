@@ -39,6 +39,8 @@
 typedef struct {
     IHS_SessionChannel base;
     IHS_TimerTask *disconnectTimerTask;
+    /** Guarded by the lock of the session base */
+    bool disconnecting;
 } DiscoveryChannel;
 
 static void OnDiscoveryDeinit(IHS_SessionChannel *channel);
@@ -71,6 +73,14 @@ IHS_SessionChannel *IHS_SessionChannelDiscoveryCreate(IHS_Session *session) {
 
 void IHS_SessionChannelDiscoveryDisconnect(IHS_SessionChannel *channel) {
     DiscoveryChannel *discoveryCh = (DiscoveryChannel *) channel;
+    // The application and the library may both ask for it. A second task would outlive the channel.
+    IHS_BaseLock(&channel->session->base);
+    bool disconnecting = discoveryCh->disconnecting;
+    discoveryCh->disconnecting = true;
+    IHS_BaseUnlock(&channel->session->base);
+    if (disconnecting) {
+        return;
+    }
     discoveryCh->disconnectTimerTask = IHS_TimerTaskStart(channel->session->base.timers, DisconnectTimerRun,
                                                           DisconnectTimerEnd, 0, channel);
 }

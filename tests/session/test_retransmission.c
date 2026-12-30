@@ -16,7 +16,7 @@
 
 /**
  * Which packets are sent again, depending on what the host acknowledges. Steam sends one ACK for all packets that
- * arrived together, with the id of the last one, and never names the others.
+ * arrived together, with the id of the last one, and never names the others. Until then, a packet is sent again.
  */
 
 #include <assert.h>
@@ -81,21 +81,67 @@ static void HostAcknowledges(IHS_SessionChannelId channelId, uint16_t packetId) 
     HostSends(IHS_SessionPacketTypeACK, channelId, packetId, (const uint8_t[4]) {0}, 4);
 }
 
-/** Wait until every packet still in the queue is due, and list the ones that are sent again. */
-static const char *SentAgain(void) {
-    static char list[256];
-    list[0] = '\0';
-    usleep(15000);
+/** What the send worker has to send. The retransmitted packets are only counted and listed. */
+typedef struct Outgoing {
+    int count;
+    uint16_t ids[512];
+    uint8_t retransmitCount;
+    int disconnects;
+} Outgoing;
+
+/** Run the timers, and take everything off the send queue the way the send worker does. */
+static void Run(Outgoing *outgoing) {
     IHS_TimerRunPending(session->base.timers);
     QueuedPacket *item;
     while ((item = IHS_QueuePoll(session->sendQueue)) != NULL) {
-        assert(item->packet.header.retransmitCount > 0);
-        size_t length = strlen(list);
-        snprintf(list + length, sizeof(list) - length, "%s%u", length ? " " : "", item->packet.header.packetId);
+        if (item->packet.header.type == IHS_SessionPacketTypeDisconnect) {
+            outgoing->disconnects++;
+        } else {
+            assert(item->packet.header.type == IHS_SessionPacketTypeReliable);
+            assert(item->packet.header.retransmitCount > 0);
+            assert(item->packet.body.size == 4);
+            assert(memcmp(IHS_BufferPointer(&item->packet.body), "test", 4) == 0);
+            assert(item->packet.body.suffix == 4);
+            // Writes the header and CRC around the body, as sending does
+            IHS_SessionPacketPopulateBuffer(&item->packet);
+            assert(outgoing->count < 512);
+            outgoing->ids[outgoing->count++] = item->packet.header.packetId;
+            outgoing->retransmitCount = item->packet.header.retransmitCount;
+            if (item->retransmit) {
+                IHS_RetransmissionQueue(&session->retransmission, &item->packet);
+            }
+        }
         IHS_SessionPacketClear(&item->packet, true);
         IHS_QueueItemFree(item);
     }
-    assert(IHS_QueueIsEmpty(session->retransmission.queue));
+}
+
+/** Keep running for some time, and count what is sent. */
+static void RunFor(uint64_t millis, Outgoing *outgoing) {
+    uint64_t end = IHS_TimerNow() + millis;
+    do {
+        usleep(5000);
+        Run(outgoing);
+    } while (IHS_TimerNow() < end);
+}
+
+/** Longer than the longest wait between two tries, so every packet which may be sent again is due. */
+static void RunAllDue(Outgoing *outgoing) {
+    usleep(70000);
+    memset(outgoing, 0, sizeof(Outgoing));
+    Run(outgoing);
+}
+
+/** List the packets which are sent again. */
+static const char *SentAgain(void) {
+    static char list[256];
+    list[0] = '\0';
+    Outgoing outgoing;
+    RunAllDue(&outgoing);
+    for (int i = 0; i < outgoing.count; i++) {
+        size_t length = strlen(list);
+        snprintf(list + length, sizeof(list) - length, "%s%u", length ? " " : "", outgoing.ids[i]);
+    }
     return list;
 }
 
@@ -121,6 +167,7 @@ static void TestNoAnswer(void) {
     Begin();
     assert(Sent(CONTROL, 0, 0));
     assert(Sent(CONTROL, 1, 0));
+    ASSERT_SENT_AGAIN("0 1");
     ASSERT_SENT_AGAIN("0 1");
     End();
 }
@@ -195,7 +242,7 @@ static void TestIdsWrapAround(void) {
     HostAcknowledges(CONTROL, 0);
     ASSERT_SENT_AGAIN("1");
     assert(Sent(CONTROL, 2, 0));
-    ASSERT_SENT_AGAIN("2");
+    ASSERT_SENT_AGAIN("1 2");
     End();
 }
 
@@ -218,6 +265,116 @@ static void TestShortNack(void) {
     Sent(CONTROL, 2, 0);
     HostSends(IHS_SessionPacketTypeNACK, CONTROL, 2, (const uint8_t[5]) {0}, 5);
     ASSERT_SENT_AGAIN("1 2");
+    End();
+}
+
+/** Much longer than the 20 tries, 10 ms apart, after which packets used to be given up. */
+static void TestNeverGivesUp(void) {
+    Begin();
+    Sent(CONTROL, 1, 0);
+    Outgoing outgoing = {0};
+    RunFor(500, &outgoing);
+    assert(outgoing.count > 0);
+    ASSERT_SENT_AGAIN("1");
+    HostAcknowledges(CONTROL, 1);
+    ASSERT_SENT_AGAIN("");
+    End();
+}
+
+static void TestTriesGetRarer(void) {
+    Begin();
+    Sent(CONTROL, 1, 0);
+    Outgoing outgoing = {0};
+    RunFor(300, &outgoing);
+    assert(outgoing.count > 0);
+    assert(outgoing.count <= 8);
+    End();
+}
+
+/** The count is a byte on the wire. */
+static void TestRetransmitCountStays(void) {
+    Begin();
+    Sent(CONTROL, 1, 254);
+    Outgoing outgoing;
+    for (int i = 0; i < 2; i++) {
+        RunAllDue(&outgoing);
+        assert(outgoing.count == 1);
+        assert(outgoing.retransmitCount == 255);
+    }
+    End();
+}
+
+/** A long outage: only the oldest packets are sent again, the next ones when those have arrived. */
+static void TestOldestFirst(void) {
+    Begin();
+    for (uint16_t id = 0; id < 300; id++) {
+        Sent(CONTROL, id, 0);
+    }
+    Outgoing outgoing;
+    RunAllDue(&outgoing);
+    assert(outgoing.count == 128);
+    for (int i = 0; i < outgoing.count; i++) {
+        assert(outgoing.ids[i] == i);
+    }
+    HostAcknowledges(CONTROL, 63);
+    RunAllDue(&outgoing);
+    assert(outgoing.count == 128);
+    for (int i = 0; i < outgoing.count; i++) {
+        assert(outgoing.ids[i] == 64 + i);
+    }
+    End();
+}
+
+static void TestDestroyWithPending(void) {
+    Begin();
+    for (uint16_t id = 0; id < 300; id++) {
+        Sent(CONTROL, id, 0);
+    }
+    // Some copies are still in the send queue
+    usleep(20000);
+    IHS_TimerRunPending(session->base.timers);
+    End();
+}
+
+/** As if nothing had been confirmed for this long. */
+static void Wait(uint64_t millis) {
+    session->retransmission.waitingSince -= millis;
+}
+
+static void TestDisconnectsWithoutAnswer(void) {
+    Begin();
+    Sent(CONTROL, 1, 0);
+    Wait(15001);
+    Outgoing outgoing = {0};
+    // The disconnect is a timer task of its own, so it takes another round
+    RunFor(100, &outgoing);
+    assert(outgoing.disconnects > 0);
+    assert(outgoing.count == 0);
+    // Nothing is sent again after that
+    assert(!Sent(CONTROL, 2, 0));
+    RunAllDue(&outgoing);
+    assert(outgoing.count == 0);
+    End();
+}
+
+static void TestProgressKeepsConnection(void) {
+    Begin();
+    Sent(CONTROL, 1, 0);
+    Sent(CONTROL, 2, 0);
+    Wait(16000);
+    HostAcknowledges(CONTROL, 1);
+    Outgoing outgoing = {0};
+    RunFor(100, &outgoing);
+    assert(outgoing.disconnects == 0);
+    assert(outgoing.count > 0);
+    // The time without any answer starts over with the next packet, too
+    HostAcknowledges(CONTROL, 2);
+    Wait(16000);
+    Sent(CONTROL, 3, 0);
+    memset(&outgoing, 0, sizeof(outgoing));
+    RunFor(100, &outgoing);
+    assert(outgoing.disconnects == 0);
+    assert(outgoing.count > 0);
     End();
 }
 
@@ -265,6 +422,13 @@ int main(void) {
     TestIdsWrapAround();
     TestMissingPackets();
     TestShortNack();
+    TestNeverGivesUp();
+    TestTriesGetRarer();
+    TestRetransmitCountStays();
+    TestOldestFirst();
+    TestDestroyWithPending();
+    TestDisconnectsWithoutAnswer();
+    TestProgressKeepsConnection();
     TestAckWhileSending();
     IHS_Quit();
     return 0;

@@ -61,6 +61,14 @@ static void test_destroy_after_timer_starts_firing(void) {
     IHS_SessionDestroy(session);
 }
 
+/** The application may disconnect while the library is doing so already. Only one task may be left to stop. */
+static void test_destroy_after_disconnecting_twice(void) {
+    IHS_Session *session = IHS_TestSessionCreate();
+    IHS_SessionDisconnect(session);
+    IHS_SessionDisconnect(session);
+    IHS_SessionDestroy(session);
+}
+
 int main(void) {
     IHS_Init();
     for (int i = 0; i < 5; ++i) {
@@ -69,6 +77,7 @@ int main(void) {
     for (int i = 0; i < 5; ++i) {
         test_destroy_after_timer_starts_firing();
     }
+    test_destroy_after_disconnecting_twice();
     IHS_Quit();
     printf("disconnect-destroy UAF tests OK\n");
     return 0;

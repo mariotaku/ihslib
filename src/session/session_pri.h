@@ -153,7 +153,7 @@ bool IHS_SessionSendPacket(IHS_Session *session, IHS_SessionPacket *packet);
  * Add packet to send queue
  * @param session Session instance
  * @param packet Packet
- * @param retransmit If true, the packet will be retransmitted 10 times before cancellation
+ * @param retransmit If true, the packet will be sent again until the host acknowledges it
  * @return
  */
 bool IHS_SessionQueuePacket(IHS_Session *session, IHS_SessionPacket *packet, bool retransmit);

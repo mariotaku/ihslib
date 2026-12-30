@@ -168,7 +168,9 @@ uint8_t *IHS_BufferPointerForAppend(IHS_Buffer *buffer, size_t appendSize) {
 
 uint8_t *IHS_BufferSuffixPointer(IHS_Buffer *buffer) {
     assert(buffer->suffix > 0);
-    return IHS_BufferPointerAt(buffer, buffer->size);
+    assert(IHS_BufferUsedSize(buffer) <= buffer->capacity);
+    // Not through IHS_BufferPointerAt: the suffix starts where the body may end, in a buffer with no room to spare
+    return &buffer->data[buffer->offset + buffer->size];
 }
 
 size_t IHS_BufferAppend(IHS_Buffer *buffer, const IHS_Buffer *data) {
