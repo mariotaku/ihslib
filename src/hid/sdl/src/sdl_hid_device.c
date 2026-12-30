@@ -143,16 +143,22 @@ static int DeviceRead(IHS_HIDDevice *device, IHS_Buffer *dest, size_t length, ui
     // CHIDDeviceSDLGamepad::Read @ 0x153428 doesn't wait either
     (void) timeoutMs;
     IHS_HIDDeviceSDL *sdl = (IHS_HIDDeviceSDL *) device;
+    if (length > sizeof(IHS_HIDStateSDL)) {
+        length = sizeof(IHS_HIDStateSDL);
+    }
     IHS_HIDDeviceLock(device);
     bool unread = sdl->unread;
-    IHS_HIDStateSDL state = sdl->states.current;
-    sdl->unread = false;
+    if (unread) {
+        // Still unread if the buffer has no space for it
+        sdl->unread = IHS_BufferAppendMem(dest, (const uint8_t *) &sdl->states.current, length) != length;
+    }
+    bool failed = sdl->unread;
     IHS_HIDDeviceUnlock(device);
     if (!unread) {
         // Nothing new is 0 and no data. Zeros would tell the host that every button was released.
         return SDL_GameControllerGetAttached(sdl->controller) ? 0 : -1;
     }
-    return (int) IHS_BufferAppendMem(dest, (const uint8_t *) &state, length < sizeof(state) ? length : sizeof(state));
+    return failed ? -1 : (int) length;
 }
 
 static int DeviceSendFeatureReport(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen) {

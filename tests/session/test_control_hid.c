@@ -309,6 +309,16 @@ int main(void) {
     chidmessage_from_remote__free_unpacked(owner, NULL);
     AssertQueueEmpty(session);
 
+    // The host may ask for more than 255 bytes.
+    readBytesToProduce = 300;
+    SendRead(control, deviceId, 16, 300);
+    response = TakeResponse(session, &owner);
+    assert(response->request_id == 16);
+    assert(response->result == 300);
+    assert(response->data.len == 300);
+    chidmessage_from_remote__free_unpacked(owner, NULL);
+    AssertQueueEmpty(session);
+
     // A length past the ceiling is refused rather than tripping the buffer capacity assert.
     readBytesToProduce = 16;
     SendRead(control, deviceId, 15, 1024 * 1024);

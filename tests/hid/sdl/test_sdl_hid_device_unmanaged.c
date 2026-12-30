@@ -142,12 +142,16 @@ int main(int argc, char *argv[]) {
     assert(report[0] == true);
     assert(report[1] == false);
 
-    IHS_HIDDeviceRead(device, &buffer, 30, 10);
-
     // A read the buffer can't hold fails, and writes nothing
-    IHS_Buffer limited = IHS_BUFFER_INIT(0, 255);
+    IHS_Buffer limited = IHS_BUFFER_INIT(0, 40);
     assert(IHS_HIDDeviceRead(device, &limited, 300, 10) < 0);
     assert(limited.size == 0);
+    IHS_BufferClear(&limited, true);
+
+    // It isn't lost, and asking for more than there is does no harm
+    limited = (IHS_Buffer) IHS_BUFFER_INIT(0, 255);
+    assert(IHS_HIDDeviceRead(device, &limited, 300, 10) == 48);
+    assert(limited.size == 48);
     IHS_BufferClear(&limited, true);
 
     const uint8_t sendFeatureReport[21] = {0};
