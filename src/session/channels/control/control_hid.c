@@ -289,6 +289,7 @@ bool IHS_SessionHIDNotifyDeviceChange(IHS_Session *session) {
     if (allDevices != NULL) {
         for (int di = 0; di < numAllDevices; di++) {
             free(allDevices[di].product_string);
+            free(allDevices[di].serial_number);
             free(allDevices[di].path);
         }
         free(allDevices);
