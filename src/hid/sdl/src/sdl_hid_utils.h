@@ -36,6 +36,14 @@ bool IHS_HIDDeviceSDLGetJoystickGUIDInfo(const SDL_JoystickGUID *guid, Uint16 *v
                                          Uint16 *crc16);
 
 /**
+ * While the joysticks are locked, no other thread can open, close or unplug one. SDL has this lock since 2.0.7. Don't
+ * call the application meanwhile, as it may have locks of its own.
+ */
+void IHS_HIDSDLLockJoysticks(void);
+
+void IHS_HIDSDLUnlockJoysticks(void);
+
+/**
  * Buttons and axes of a gamepad: GetSteamInputCaps @ 0x1a35a0 in streaming_client_920 reads them from the mapping too.
  * @param mapping Mapping from SDL. NULL is a gamepad with everything that all of them have
  * @return IHS_HID_CAP_* values

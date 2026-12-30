@@ -8,6 +8,9 @@ endif()
 ihs_add_test(hid_sdl_device_unmanaged test_sdl_hid_device_unmanaged.c)
 target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihslib-hid-sdl ihs-test-session ${SDL2_LIBRARIES})
 
+ihs_add_test(hid_sdl_closed_controller test_sdl_hid_closed_controller.c)
+target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihslib-hid-sdl ihs-test-session ${SDL2_LIBRARIES})
+
 ihs_add_test(hid_sdl_device_list test_sdl_hid_device_list.c)
 target_link_libraries("${IHSTEST_TARGET}" PRIVATE ihslib-hid-sdl ihs-test-session ${SDL2_LIBRARIES})
 

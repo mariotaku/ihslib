@@ -58,6 +58,12 @@ static void *EnumerationNext(IHS_Enumeration *enumeration);
 
 static bool EnumerationGetInfo(IHS_Enumeration *enumeration, IHS_HIDDeviceInfo *info);
 
+/**
+ * The application may have closed a controller, but not removed it from its list yet. Call with the joysticks locked,
+ * and keep them locked while using the controller.
+ */
+static bool IsOpen(const SDL_GameController *controller);
+
 const static IHS_HIDDeviceSDLEnumerationClass UnmanagedEnumerationClass = {
         .base = {
                 .alloc = EnumerationAlloc,
@@ -129,6 +135,11 @@ static bool EnumerationGetInfo(IHS_Enumeration *enumeration, IHS_HIDDeviceInfo *
     if (controller == NULL) {
         return false;
     }
+    IHS_HIDSDLLockJoysticks();
+    if (!IsOpen(controller)) {
+        IHS_HIDSDLUnlockJoysticks();
+        return false;
+    }
     SDL_Joystick *joystick = SDL_GameControllerGetJoystick(controller);
     SDL_JoystickID instanceId = SDL_JoystickInstanceID(joystick);
     snprintf(gce->temp.path, 16, "sdl://%d", instanceId);
@@ -149,5 +160,20 @@ static bool EnumerationGetInfo(IHS_Enumeration *enumeration, IHS_HIDDeviceInfo *
     info->path = gce->temp.path;
     info->product_string = gce->temp.product_string;
     info->caps = IHS_HIDDeviceSDLControllerCaps(controller);
+    IHS_HIDSDLUnlockJoysticks();
     return true;
+}
+
+static bool IsOpen(const SDL_GameController *controller) {
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 6)
+    for (int i = 0, count = SDL_NumJoysticks(); i < count; i++) {
+        if (SDL_GameControllerFromInstanceID(SDL_JoystickGetDeviceInstanceID(i)) == controller) {
+            return true;
+        }
+    }
+    return false;
+#else
+    (void) controller;
+    return true;
+#endif
 }

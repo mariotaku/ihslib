@@ -40,9 +40,9 @@
 typedef struct IHS_HIDDeviceSDL {
     IHS_HIDDevice base;
     /**
-     * If true, the controller will be closed when the device is closed
+     * The controller was opened for this device, so it has to be closed with it. The application may have it open too.
      */
-    bool controllerManaged;
+    bool controllerOpened;
     SDL_JoystickID instanceId;
     SDL_GameController *controller;
     int playerIndex;
@@ -64,7 +64,7 @@ typedef struct IHS_HIDDeviceSDL {
     bool unread;
 } IHS_HIDDeviceSDL;
 
-IHS_HIDDevice *IHS_HIDDeviceSDLCreate(IHS_HIDProvider *provider, SDL_GameController *controller, bool managed);
+IHS_HIDDevice *IHS_HIDDeviceSDLCreate(IHS_HIDProvider *provider, SDL_GameController *controller, bool opened);
 
 bool IHS_HIDDeviceIsSDL(const IHS_HIDDevice *device);
 

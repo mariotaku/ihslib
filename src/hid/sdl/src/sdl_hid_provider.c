@@ -33,6 +33,7 @@
 #include "hid/provider.h"
 #include "sdl_hid_common.h"
 #include "sdl_hid_enumerators.h"
+#include "sdl_hid_utils.h"
 
 #include <SDL2/SDL.h>
 
@@ -120,29 +121,29 @@ static IHS_HIDDevice *ProviderOpenDevice(IHS_HIDProvider *provider, const char *
     }
     SDL_GameController *controller = NULL;
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 6)
-    if (sdlProvider->managed) {
-        int index = -1;
+    IHS_HIDSDLLockJoysticks();
+    // Without a managed provider, only use what the application has opened. Open it once more even then: the
+    // application can close it while the host still uses it, and SDL keeps it until everyone has closed it.
+    if (sdlProvider->managed || SDL_GameControllerFromInstanceID(instanceId) != NULL) {
         for (int i = 0, numJoysticks = SDL_NumJoysticks(); i < numJoysticks; i++) {
             if (instanceId == SDL_JoystickGetDeviceInstanceID(i)) {
-                index = i;
+                controller = SDL_GameControllerOpen(i);
                 break;
             }
         }
-        if (index >= 0) {
-            controller = SDL_GameControllerOpen(index);
-        }
-    } else {
-        controller = SDL_GameControllerFromInstanceID(instanceId);
     }
+    IHS_HIDSDLUnlockJoysticks();
+    const bool opened = true;
 #else
-    // SDL_GameControllerOpen will return opened controller, so no extra check needed
+    // There's no way to open it once more, so the application must not close it while the host uses it
+    const bool opened = false;
     int index = sdlProvider->deviceList->index(instanceId, sdlProvider->deviceListContext);
     controller = sdlProvider->deviceList->controller(index, sdlProvider->deviceListContext);
 #endif
     if (controller == NULL) {
         return NULL;
     }
-    return IHS_HIDDeviceSDLCreate(provider, controller, sdlProvider->managed);
+    return IHS_HIDDeviceSDLCreate(provider, controller, opened);
 }
 
 static bool ProviderHasChange(IHS_HIDProvider *provider) {

@@ -72,10 +72,10 @@ static const IHS_HIDDeviceClass DeviceClass = {
         .requestDisconnect = DeviceRequestDisconnect,
 };
 
-IHS_HIDDevice *IHS_HIDDeviceSDLCreate(IHS_HIDProvider *provider, SDL_GameController *controller, bool managed) {
+IHS_HIDDevice *IHS_HIDDeviceSDLCreate(IHS_HIDProvider *provider, SDL_GameController *controller, bool opened) {
     IHS_HIDDeviceSDL *device = (IHS_HIDDeviceSDL *) IHS_HIDDeviceCreate(&DeviceClass);
     SDL_Joystick *joystick = SDL_GameControllerGetJoystick(controller);
-    device->controllerManaged = managed;
+    device->controllerOpened = opened;
     device->instanceId = SDL_JoystickInstanceID(joystick);
     device->controller = controller;
     device->playerIndex = -1;
@@ -133,10 +133,11 @@ static void DeviceClose(IHS_HIDDevice *device) {
     }
 #endif
 
-    if (deviceSdl->controllerManaged) {
+    // SDL closes every controller when it quits, and the session may end only after that
+    if (deviceSdl->controllerOpened && SDL_WasInit(SDL_INIT_GAMECONTROLLER)) {
         SDL_GameControllerClose(deviceSdl->controller);
-        deviceSdl->controller = NULL;
     }
+    deviceSdl->controller = NULL;
 }
 
 static int DeviceRead(IHS_HIDDevice *device, IHS_Buffer *dest, size_t length, uint32_t timeoutMs) {
