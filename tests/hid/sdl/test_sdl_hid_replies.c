@@ -202,18 +202,23 @@ static void TestFeatureReports(void) {
     // A virtual controller has no serial number
     FeatureExpecting(managed, 0x07, (const uint8_t *) "", 0);
 
-    // What the controller is and has. This one has rumble only if SDL says so, and no light or motion sensors.
+    // What the controller is and has. This one has no light or motion sensors, and rumble if SDL says so or
+    // is too old to tell.
     SDL_Joystick *joystick = SDL_GameControllerGetJoystick(controller);
     const SDL_JoystickGUID guid = SDL_JoystickGetGUID(joystick);
     assert(guid.data[14] != 'x' && guid.data[14] != 'h');
     uint8_t attributes[20] = {1, 0};
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
     attributes[2] = 43; // Type: virtual
+#else
+    attributes[2] = 30; // Type: unknown
+#endif
     attributes[6] = 0x0f; // Doesn't use XInput
     attributes[11] = 1; // Style: gamepad
     attributes[15] = 0xff; // Everything from the diamond to the guide button, 16 buttons with the last one as misc1
     attributes[16] = 0x03;
     attributes[17] = 0x90;
-#if SDL_VERSION_ATLEAST(2, 0, 18)
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 18)
     if (SDL_GameControllerHasRumble(controller))
 #endif
     {
