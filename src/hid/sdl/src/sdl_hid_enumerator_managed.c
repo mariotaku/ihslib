@@ -90,8 +90,9 @@ static size_t EnumerationCount(const IHS_Enumeration *enumeration) {
 
 static void EnumerationReset(IHS_Enumeration *enumeration) {
     GameControllerEnumeration *gce = (GameControllerEnumeration *) enumeration;
-    gce->joystickIndex = 0;
     gce->joystickCount = SDL_NumJoysticks();
+    // The first joystick may be something else, such as a steering wheel
+    gce->joystickIndex = NextControllerIndex(-1, gce->joystickCount);
 }
 
 static bool EnumerationEnded(const IHS_Enumeration *enumeration) {
@@ -141,7 +142,7 @@ static int NextControllerIndex(int current, int count) {
         return count;
     }
     int i = current + 1;
-    while (!SDL_IsGameController(i) && i < count) {
+    while (i < count && !SDL_IsGameController(i)) {
         i++;
     }
     return i;
