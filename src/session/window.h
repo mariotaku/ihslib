@@ -61,6 +61,15 @@ uint16_t IHS_SessionPacketsWindowDiscard(IHS_SessionPacketsWindow *window, uint3
 
 void IHS_SessionPacketsWindowReleaseFrame(IHS_SessionFrame *frame);
 
+/**
+ * Set the id of the first packet, for a window which hasn't got any yet. Without this, the first packet to arrive is
+ * taken for the first one sent.
+ */
+void IHS_SessionPacketsWindowExpect(IHS_SessionPacketsWindow *window, uint16_t firstId);
+
+/** @return Id of the last packet with no gap before it */
+uint16_t IHS_SessionPacketsWindowLastInOrder(const IHS_SessionPacketsWindow *window);
+
 uint16_t IHS_SessionPacketsWindowAvailable(const IHS_SessionPacketsWindow *window);
 
 uint16_t IHS_SessionPacketsWindowSize(const IHS_SessionPacketsWindow *window);
