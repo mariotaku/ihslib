@@ -39,6 +39,8 @@ static void test_frame_initialize() {
                     .hostConnectionId = 234,
             }
     };
+    IHS_TimerInit();
+    session.base.timers = IHS_TimerCreate();
     IHS_SessionChannel *channel = IHS_SessionChannelDiscoveryCreate(&session);
 
 
@@ -64,6 +66,8 @@ static void test_frame_initialize() {
     IHS_BufferClear(&parsed.body, true);
 
     IHS_SessionChannelDestroy(channel);
+    IHS_TimerDestroy(session.base.timers);
+    IHS_TimerQuit();
 }
 
 static void test_short_packet_rejected() {

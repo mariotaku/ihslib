@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
 
@@ -69,7 +70,11 @@ struct IHS_Base {
 
     IHS_Thread *worker;
     IHS_Mutex *lock;
-    bool interrupted;
+    /**
+     * Atomic, so that it can be read without the lock. The send thread reads it with its queue's lock held, which is
+     * taken after this one when disconnecting.
+     */
+    atomic_bool interrupted;
     /**
      * Timers belonging to this base. Serviced by the worker between receives — there is no timer
      * thread — so every task callback runs on the worker thread.

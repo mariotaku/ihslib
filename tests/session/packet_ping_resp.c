@@ -15,6 +15,8 @@ int main(int argc, char *argv[]) {
                     .hostConnectionId = 234,
             }
     };
+    IHS_TimerInit();
+    session.base.timers = IHS_TimerCreate();
     IHS_SessionChannel *channel = IHS_SessionChannelDiscoveryCreate(&session);
 
     size_t packet_size_requested = 1540;
@@ -45,5 +47,7 @@ int main(int argc, char *argv[]) {
     IHS_BufferClear(&parsed.body, true);
 
     IHS_SessionChannelDestroy(channel);
+    IHS_TimerDestroy(session.base.timers);
+    IHS_TimerQuit();
     return 0;
 }

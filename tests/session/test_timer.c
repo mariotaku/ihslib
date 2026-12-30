@@ -49,6 +49,16 @@ typedef struct {
     atomic_int endFired;
 } reentrant_ctx_t;
 
+typedef struct {
+    int runs, runsToo, ended;
+} count_ctx_t;
+
+static uint64_t count_run(int runCount, void *context);
+
+static uint64_t count_run_too(int runCount, void *context);
+
+static void count_end(void *context);
+
 static uint64_t reentrant_inner_run(int runCount, void *context);
 static void reentrant_end(void *context);
 
@@ -130,6 +140,24 @@ int main(int argc, char *argv[]) {
     pump(timers, 2, 150);
     assert(reentrantCtx.reentrantCounter >= 1);
 
+    // Stops every task with the same function and context, and only those
+    IHS_Timer *timer4 = IHS_TimerCreate();
+    count_ctx_t same = {0}, other = {0};
+    for (int i = 0; i < 3; i++) {
+        IHS_TimerTaskStart(timer4, count_run, count_end, 0, &same);
+    }
+    IHS_TimerTaskStart(timer4, count_run, count_end, 0, &other);
+    IHS_TimerTaskStart(timer4, count_run_too, count_end, 0, &same);
+    IHS_TimerStopTasks(timer4, count_run, &same);
+    assert(same.ended == 3 && other.ended == 0);
+    IHS_TimerRunPending(timer4);
+    assert(same.runs == 0 && same.runsToo == 1 && other.runs == 1);
+    // None left
+    IHS_TimerStopTasks(timer4, count_run, &same);
+    assert(same.ended == 3);
+    IHS_TimerDestroy(timer4);
+    assert(same.ended == 4 && other.ended == 1);
+
     // Deadline reporting is what lets an owner block exactly as long as it should.
     IHS_Timer *timer3 = IHS_TimerCreate();
     assert(IHS_TimerNextDeadline(timer3) == 0 && "no tasks means wait indefinitely");
@@ -183,6 +211,22 @@ static uint64_t reentrant_inner_run(int runCount, void *context) {
     ctx->reentrantCounter++;
     if (ctx->reentrantCounter >= 3) return 0;
     return 50;
+}
+
+static uint64_t count_run(int runCount, void *context) {
+    (void) runCount;
+    ((count_ctx_t *) context)->runs++;
+    return 100;
+}
+
+static uint64_t count_run_too(int runCount, void *context) {
+    (void) runCount;
+    ((count_ctx_t *) context)->runsToo++;
+    return 100;
+}
+
+static void count_end(void *context) {
+    ((count_ctx_t *) context)->ended++;
 }
 
 static void reentrant_end(void *context) {

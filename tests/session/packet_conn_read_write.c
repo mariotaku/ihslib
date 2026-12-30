@@ -13,6 +13,8 @@ int main(int argc, char *argv[]) {
                     .hostConnectionId = 234,
             }
     };
+    IHS_TimerInit();
+    session.base.timers = IHS_TimerCreate();
     IHS_SessionChannel *channel = IHS_SessionChannelDiscoveryCreate(&session);
     IHS_SessionPacket packet;
     IHS_SessionChannelInitializePacket(channel, &packet, IHS_SessionPacketTypeConnect, false, 12);
@@ -39,5 +41,7 @@ int main(int argc, char *argv[]) {
     IHS_BufferClear(&parsed.body, true);
 
     IHS_SessionChannelDestroy(channel);
+    IHS_TimerDestroy(session.base.timers);
+    IHS_TimerQuit();
     return 0;
 }
