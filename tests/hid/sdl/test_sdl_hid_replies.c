@@ -194,16 +194,9 @@ static void FeatureExpecting(IHS_HIDManagedDevice *managed, uint8_t number, cons
     IHS_BufferClear(&data, true);
 }
 
-static void TestFeatureReports(void) {
+/** What the controller is and has. This one has no light or motion sensors, and rumble if SDL says so or is too old. */
+static void TestAttributes(void) {
     IHS_HIDManagedDevice *managed = Open();
-
-    const uint8_t power = (uint8_t) SDL_JoystickCurrentPowerLevel(SDL_GameControllerGetJoystick(controller));
-    FeatureExpecting(managed, 0x02, &power, 1);
-    // A virtual controller has no serial number
-    FeatureExpecting(managed, 0x07, (const uint8_t *) "", 0);
-
-    // What the controller is and has. This one has no light or motion sensors, and rumble if SDL says so or
-    // is too old to tell.
     SDL_Joystick *joystick = SDL_GameControllerGetJoystick(controller);
     const SDL_JoystickGUID guid = SDL_JoystickGetGUID(joystick);
     assert(guid.data[14] != 'x' && guid.data[14] != 'h');
@@ -226,6 +219,16 @@ static void TestFeatureReports(void) {
     }
     attributes[19] = guid.data[15];
     FeatureExpecting(managed, 0x04, attributes, sizeof(attributes));
+    IHS_HIDManagedDeviceClose(managed);
+}
+
+static void TestFeatureReports(void) {
+    IHS_HIDManagedDevice *managed = Open();
+
+    const uint8_t power = (uint8_t) SDL_JoystickCurrentPowerLevel(SDL_GameControllerGetJoystick(controller));
+    FeatureExpecting(managed, 0x02, &power, 1);
+    // A virtual controller has no serial number
+    FeatureExpecting(managed, 0x07, (const uint8_t *) "", 0);
 
     // Reports that ihslib doesn't know. Steam asks for the last two when it opens a controller. The number must not come
     // back, or the zeros behind it would be taken for the controller's answer.
@@ -273,6 +276,7 @@ int main(void) {
     TestRead();
     TestCommandsDuringInput();
     TestSensors();
+    TestAttributes();
     TestFeatureReports();
     TestDetached(index);
 
