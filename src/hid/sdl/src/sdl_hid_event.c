@@ -90,7 +90,7 @@ bool IHS_HIDResetSDLGameControllers(IHS_Session *session) {
         }
         IHS_HIDDeviceUnlock(managed->device);
     }
-    free(snapshot);
+    IHS_HIDManagerReleaseSnapshot(manager, snapshot, count);
     if (changed) {
         // Deliberately immediate rather than deferred to the tick: this is the one-shot "all inputs
         // released" that runs when the app loses the controllers, and it must not be left sitting
@@ -106,6 +106,7 @@ static bool HandleRemoveEvent(IHS_HIDManager *manager, const SDL_ControllerDevic
         return false;
     }
     IHS_HIDManagedDeviceClose(managed);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return true;
 }
 
@@ -123,6 +124,7 @@ static bool HandleCButtonEvent(IHS_HIDManager *manager, const SDL_ControllerButt
         StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return changed;
 }
 
@@ -139,6 +141,7 @@ static bool HandleCAxisEvent(IHS_HIDManager *manager, const SDL_ControllerAxisEv
         StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return changed;
 }
 
@@ -160,6 +163,7 @@ static bool HandleSensorEvent(IHS_HIDManager *manager, const SDL_ControllerSenso
         StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
+    IHS_HIDManagerReleaseDevice(manager, managed);
     return changed;
 }
 

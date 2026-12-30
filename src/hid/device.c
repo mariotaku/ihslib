@@ -58,13 +58,13 @@ void IHS_HIDManagedDeviceOpened(IHS_HIDManagedDevice *managed) {
 
 void IHS_HIDManagedDeviceClose(IHS_HIDManagedDevice *managed) {
     assert(managed != NULL);
-    IHS_HIDDevice *device = managed->device;
     assert(managed->manager != NULL);
-    device->cls->close(device);
+    if (!IHS_HIDManagerMarkDeviceClosed(managed->manager, managed)) {
+        // The host and the app can close it at the same time
+        return;
+    }
     IHS_HIDManagerNotifyDeviceClosed(managed->manager, managed);
-    IHS_HIDManagerRemoveClosedDevice(managed->manager, managed);
-    device->managed = NULL;
-    device->cls->free(device);
+    IHS_HIDManagerReleaseDevice(managed->manager, managed);
 }
 
 int IHS_HIDDeviceWrite(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen) {

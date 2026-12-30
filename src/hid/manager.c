@@ -87,8 +87,7 @@ void IHS_HIDManagerDestroy(IHS_HIDManager *manager) {
 }
 
 void IHS_HIDManagerCloseAll(IHS_HIDManager *manager) {
-    // ManagedDeviceClose grabs per-device locks and re-enters the manager via
-    // RemoveClosedDevice (which itself takes devicesLock). Snapshot under the list lock,
+    // ManagedDeviceClose re-enters the manager, which takes devicesLock. Snapshot under the list lock,
     // release it, then close each device — keeps the critical section tiny and avoids
     // lock-order entanglement with the per-device lock.
     size_t count;
@@ -96,7 +95,7 @@ void IHS_HIDManagerCloseAll(IHS_HIDManager *manager) {
     for (size_t i = 0; i < count; ++i) {
         IHS_HIDManagedDeviceClose(snapshot[i]);
     }
-    free(snapshot);
+    IHS_HIDManagerReleaseSnapshot(manager, snapshot, count);
 }
 
 IHS_HIDManagedDevice *IHS_HIDManagerOpenDevice(IHS_HIDManager *manager, const char *path) {
@@ -113,6 +112,7 @@ IHS_HIDManagedDevice *IHS_HIDManagerOpenDevice(IHS_HIDManager *manager, const ch
     IHS_HIDManagedDevice *managed = calloc(1, sizeof(IHS_HIDManagedDevice));
     managed->manager = manager;
     managed->device = device;
+    managed->users = 1;
     managed->lock = IHS_MutexCreate();
     IHS_MutexLock(manager->devicesLock);
     managed->id = ++manager->lastDeviceId;
@@ -140,6 +140,7 @@ IHS_HIDManagedDevice *IHS_HIDManagerFindDeviceByID(IHS_HIDManager *manager, uint
         if (managed->closed) continue;
         if (managed->id == id) {
             result = managed;
+            result->users++;
             break;
         }
     }
@@ -156,6 +157,7 @@ IHS_HIDManagedDevice *IHS_HIDManagerFindDevice(IHS_HIDManager *manager, IHS_HIDD
         if (managed->closed) continue;
         if (predicate(value, (const IHS_HIDDevice **) &managed->device) == 0) {
             result = managed;
+            result->users++;
             break;
         }
     }
@@ -170,11 +172,20 @@ IHS_HIDManagedDevice **IHS_HIDManagerSnapshotOpenDevices(IHS_HIDManager *manager
     size_t n = 0;
     for (size_t i = 0; i < total; ++i) {
         IHS_HIDManagedDevice *managed = *((IHS_HIDManagedDevice **) IHS_ArrayListGet(&manager->devices, i));
-        if (!managed->closed) out[n++] = managed;
+        if (managed->closed) continue;
+        managed->users++;
+        out[n++] = managed;
     }
     IHS_MutexUnlock(manager->devicesLock);
     *count = n;
     return out;
+}
+
+void IHS_HIDManagerReleaseSnapshot(IHS_HIDManager *manager, IHS_HIDManagedDevice **snapshot, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        IHS_HIDManagerReleaseDevice(manager, snapshot[i]);
+    }
+    free(snapshot);
 }
 
 bool IHS_HIDManagerNotifyDeviceClosed(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
@@ -188,18 +199,34 @@ bool IHS_HIDManagerNotifyDeviceClosed(IHS_HIDManager *manager, IHS_HIDManagedDev
     return IHS_SessionChannelControlSendHIDMsg(channel, &message);
 }
 
-void IHS_HIDManagerRemoveClosedDevice(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
-    // Deferred-free model: flip `closed` under the list lock so concurrent Find* callers
-    // stop returning this slot, but leave the IHS_HIDManagedDevice * itself valid. Any
-    // thread that already obtained the pointer before the flag flipped continues to see
-    // live memory; the slot is reclaimed in IHS_HIDManagerDestroy. The inner IHS_HIDDevice
-    // is freed by the caller (IHS_HIDManagedDeviceClose) right after this returns —
-    // callers using `managed->device` racing against close is a separate, pre-existing
-    // hazard that this change does not address.
-    IHS_SessionLog(manager->session, IHS_LogLevelDebug, "HID", "MarkDeviceClosed, id=%u", managed->id);
+bool IHS_HIDManagerMarkDeviceClosed(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
+    // Flip `closed` under the list lock so Find* callers stop returning this slot. The slot itself is
+    // reclaimed in IHS_HIDManagerDestroy, and the device in it when its last user releases it.
     IHS_MutexLock(manager->devicesLock);
+    bool changed = !managed->closed;
     managed->closed = true;
     IHS_MutexUnlock(manager->devicesLock);
+    if (changed) {
+        IHS_SessionLog(manager->session, IHS_LogLevelDebug, "HID", "MarkDeviceClosed, id=%u", managed->id);
+    }
+    return changed;
+}
+
+void IHS_HIDManagerReleaseDevice(IHS_HIDManager *manager, IHS_HIDManagedDevice *managed) {
+    IHS_MutexLock(manager->devicesLock);
+    assert(managed->users > 0);
+    managed->users--;
+    bool last = managed->users == 0;
+    IHS_MutexUnlock(manager->devicesLock);
+    if (!last) {
+        return;
+    }
+    // Nobody can find it any more, so this runs once, and without a lock as for every other callback
+    IHS_HIDDevice *device = managed->device;
+    device->cls->close(device);
+    managed->device = NULL;
+    device->managed = NULL;
+    device->cls->free(device);
 }
 
 void IHS_HIDManagerAddProvider(IHS_HIDManager *manager, IHS_HIDProvider *provider) {
@@ -257,7 +284,7 @@ static uint64_t HIDPollTick(int runCount, void *context) {
             IHS_HIDManagedDeviceClose(managed);
         }
     }
-    free(snapshot);
+    IHS_HIDManagerReleaseSnapshot(manager, snapshot, count);
     // Exchange after the drain so reports appended by poll() above are covered too. This tick is
     // the sole sender: input events only stash into the holders and set this flag, so however many
     // events arrived in the last 8 ms, they leave as one message — the shape Steam's
