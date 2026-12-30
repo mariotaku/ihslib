@@ -65,6 +65,16 @@ struct IHS_HIDManager {
      * IHS_HIDManagerDestroy.
      */
     IHS_TimerTask *pollTimer;
+    /**
+     * Stores `CHIDMessageToRemote *`: a feature report that its device refused, and every command that
+     * came after it. The first one is retried by `retryTimer`, see control_hid.c. Only used on the
+     * session's worker thread, which handles the commands and runs the timers, so it has no lock.
+     */
+    IHS_ArrayList waitingCommands;
+    /** How many times the first waiting command was refused */
+    int refusals;
+    /** Runs while there are waiting commands, then ends itself. */
+    IHS_TimerTask *retryTimer;
 };
 
 struct IHS_HIDManagedDevice {

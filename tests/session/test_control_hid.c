@@ -25,6 +25,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #include "session/session_pri.h"
 #include "session/frame.h"
@@ -49,10 +50,14 @@ typedef struct IHS_QueueItem {
 
 #define READ_FILL 0xA7
 #define FEATURE_FILL 0x5C
+#define REPORT_LEN 48
 
 static size_t readBytesToProduce = 0;
 static int readReturnOverride = 0;
 static size_t featureBytesToProduce = 0;
+
+/** Stands in for the provider's view of the controller, as IHS_HIDDeviceSDL::states.current does. */
+static uint8_t deviceState[REPORT_LEN];
 
 /* ------------------------------------------------------------------ fake device */
 
@@ -85,9 +90,14 @@ static int DeviceRead(IHS_HIDDevice *device, IHS_Buffer *dest, size_t length, ui
     return readReturnOverride != 0 ? readReturnOverride : (int) produce;
 }
 
+static int featureReportAttempts = 0;
+/** How many attempts there had been when the host last read a feature report. */
+static int attemptsAtGetFeatureReport = 0;
+
 static int DeviceGetFeatureReport(IHS_HIDDevice *device, const uint8_t *reportNumber, size_t reportNumberLen,
                                   IHS_Buffer *dest, size_t length) {
     (void) device;
+    attemptsAtGetFeatureReport = featureReportAttempts;
     (void) reportNumberLen;
     size_t produce = featureBytesToProduce < length ? featureBytesToProduce : length;
     if (produce == 0) {
@@ -100,11 +110,35 @@ static int DeviceGetFeatureReport(IHS_HIDDevice *device, const uint8_t *reportNu
     return (int) produce;
 }
 
+/** How many more times the device will refuse a feature report before accepting one. */
+static int featureReportFailuresLeft = 0;
+static uint8_t featureReportSeen[8];
+
 static int DeviceSendFeatureReport(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen) {
     (void) device;
-    (void) data;
-    (void) dataLen;
-    return -1;
+    featureReportAttempts++;
+    if (featureReportFailuresLeft > 0) {
+        featureReportFailuresLeft--;
+        return -1;
+    }
+    size_t copy = dataLen < sizeof(featureReportSeen) ? dataLen : sizeof(featureReportSeen);
+    if (copy > 0) {
+        memcpy(featureReportSeen, data, copy);
+    }
+    return (int) dataLen;
+}
+
+/* Mirrors DeviceStartInputReports / DeviceRequestFullReport in sdl_hid_device.c: stash the current
+ * state into the holder and return. Neither sends anything itself. */
+static int DeviceStartInputReports(IHS_HIDDevice *device, size_t length) {
+    (void) length;
+    IHS_HIDDeviceReportAddFull(device, deviceState, REPORT_LEN);
+    return 0;
+}
+
+static int DeviceRequestFullReport(IHS_HIDDevice *device) {
+    IHS_HIDDeviceReportAddFull(device, deviceState, REPORT_LEN);
+    return 0;
 }
 
 static int DeviceString(IHS_HIDDevice *device, IHS_Buffer *dest) {
@@ -124,6 +158,8 @@ static const IHS_HIDDeviceClass DeviceClass = {
         .getVendorString = DeviceString,
         .getProductString = DeviceString,
         .getSerialNumberString = DeviceString,
+        .startInputReports = DeviceStartInputReports,
+        .requestFullReport = DeviceRequestFullReport,
 };
 
 /* ------------------------------------------------------------------ fake provider */
@@ -214,6 +250,20 @@ static void AssertQueueEmpty(IHS_Session *session) {
 
 /* ------------------------------------------------------------------ cases */
 
+static void SendFeatureReport(IHS_SessionChannel *channel, uint32_t deviceId, uint32_t requestId,
+                              const uint8_t *data, size_t dataLen) {
+    CHIDMessageToRemote__DeviceSendFeatureReport send = CHIDMESSAGE_TO_REMOTE__DEVICE_SEND_FEATURE_REPORT__INIT;
+    PROTOBUF_C_SET_VALUE(send, device, deviceId);
+    send.has_data = true;
+    send.data.data = (uint8_t *) data;
+    send.data.len = dataLen;
+    CHIDMessageToRemote message = CHIDMESSAGE_TO_REMOTE__INIT;
+    PROTOBUF_C_SET_VALUE(message, request_id, requestId);
+    message.command_case = CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_SEND_FEATURE_REPORT;
+    message.device_send_feature_report = &send;
+    IHS_SessionChannelControlOnHIDMsg(channel, &message);
+}
+
 static void SendRead(IHS_SessionChannel *channel, uint32_t deviceId, uint32_t requestId, uint32_t length) {
     CHIDMessageToRemote__DeviceRead read = CHIDMESSAGE_TO_REMOTE__DEVICE_READ__INIT;
     PROTOBUF_C_SET_VALUE(read, device, deviceId);
@@ -239,6 +289,52 @@ static void SendGetFeatureReport(IHS_SessionChannel *channel, uint32_t deviceId,
     message.command_case = CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_GET_FEATURE_REPORT;
     message.device_get_feature_report = &get;
     IHS_SessionChannelControlOnHIDMsg(channel, &message);
+}
+
+static void SendStartInputReports(IHS_SessionChannel *channel, uint32_t deviceId, uint32_t requestId,
+                                  uint32_t length) {
+    CHIDMessageToRemote__DeviceStartInputReports start = CHIDMESSAGE_TO_REMOTE__DEVICE_START_INPUT_REPORTS__INIT;
+    PROTOBUF_C_SET_VALUE(start, device, deviceId);
+    PROTOBUF_C_SET_VALUE(start, length, length);
+    CHIDMessageToRemote message = CHIDMESSAGE_TO_REMOTE__INIT;
+    PROTOBUF_C_SET_VALUE(message, request_id, requestId);
+    message.command_case = CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_START_INPUT_REPORTS;
+    message.device_start_input_reports = &start;
+    IHS_SessionChannelControlOnHIDMsg(channel, &message);
+}
+
+static void SendRequestFullReport(IHS_SessionChannel *channel, uint32_t deviceId, uint32_t requestId) {
+    CHIDMessageToRemote__DeviceRequestFullReport full = CHIDMESSAGE_TO_REMOTE__DEVICE_REQUEST_FULL_REPORT__INIT;
+    PROTOBUF_C_SET_VALUE(full, device, deviceId);
+    CHIDMessageToRemote message = CHIDMESSAGE_TO_REMOTE__INIT;
+    PROTOBUF_C_SET_VALUE(message, request_id, requestId);
+    message.command_case = CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_REQUEST_FULL_REPORT;
+    message.device_request_full_report = &full;
+    IHS_SessionChannelControlOnHIDMsg(channel, &message);
+}
+
+/**
+ * Run the session's timers until the HID poll task has had its turn. There is no timer thread, so
+ * the test drives it exactly as IHS_Base's worker does — sleep to the deadline, then run what is due.
+ */
+static void PumpPollTick(IHS_Session *session) {
+    IHS_Timer *timers = session->base.timers;
+    uint64_t deadline = IHS_TimerNextDeadline(timers);
+    assert(deadline != 0);
+    uint64_t now = IHS_TimerNow();
+    if (deadline > now) {
+        usleep((useconds_t) (deadline - now) * 1000);
+    }
+    IHS_TimerRunPending(timers);
+}
+
+/** Unwrap one queued packet as a batch of device input reports. */
+static CHIDMessageFromRemote__DeviceInputReports *TakeReports(IHS_Session *session,
+                                                              CHIDMessageFromRemote **outOwner) {
+    CHIDMessageFromRemote *fromRemote = TakeFromRemote(session);
+    assert(fromRemote->command_case == CHIDMESSAGE_FROM_REMOTE__COMMAND_REPORTS);
+    *outOwner = fromRemote;
+    return fromRemote->reports;
 }
 
 int main(void) {
@@ -358,6 +454,188 @@ int main(void) {
     assert(!response->has_data);
     chidmessage_from_remote__free_unpacked(owner, NULL);
     AssertQueueEmpty(session);
+
+    // ---------------------------------------------------------------- cases 11 and 12
+    //
+    // Neither sends anything from the handler. Case 11 of CStreamPlayer::OnRemoteHIDMessage starts
+    // the stream and case 12 sets the full-report latch; both leave the report to the poll tick, so
+    // however many arrive inside one interval they leave as a single message.
+
+    memset(deviceState, 0x11, sizeof(deviceState));
+    SendStartInputReports(control, deviceId, 31, REPORT_LEN);
+    // Nothing on the wire yet: no response for case 11, and no report either.
+    AssertQueueEmpty(session);
+
+    PumpPollTick(session);
+    CHIDMessageFromRemote__DeviceInputReports *reports;
+    reports = TakeReports(session, &owner);
+    assert(reports->n_device_reports == 1);
+    assert(reports->device_reports[0]->device == deviceId);
+    assert(reports->device_reports[0]->n_reports == 1);
+    assert(reports->device_reports[0]->reports[0]->has_full_report);
+    assert(reports->device_reports[0]->reports[0]->full_report.len == REPORT_LEN);
+    assert(reports->device_reports[0]->reports[0]->full_report.data[0] == 0x11);
+    chidmessage_from_remote__free_unpacked(owner, NULL);
+    AssertQueueEmpty(session);
+
+    // Two full-report requests inside one interval, with the state unchanged between them. Both
+    // must survive the identical-state dedup — the latch outranks it — and both must ride out in
+    // the same message rather than one send each.
+    SendRequestFullReport(control, deviceId, 32);
+    AssertQueueEmpty(session);
+    SendRequestFullReport(control, deviceId, 33);
+    AssertQueueEmpty(session);
+
+    PumpPollTick(session);
+    reports = TakeReports(session, &owner);
+    assert(reports->n_device_reports == 1);
+    assert(reports->device_reports[0]->n_reports == 2);
+    for (size_t i = 0; i < reports->device_reports[0]->n_reports; i++) {
+        assert(reports->device_reports[0]->reports[i]->has_full_report);
+        assert(reports->device_reports[0]->reports[i]->full_report.len == REPORT_LEN);
+    }
+    chidmessage_from_remote__free_unpacked(owner, NULL);
+    // One message for the pair, and nothing left over.
+    AssertQueueEmpty(session);
+
+    // An unknown device is ignored outright: no report, and still no response.
+    SendRequestFullReport(control, deviceId + 4242, 34);
+    AssertQueueEmpty(session);
+    PumpPollTick(session);
+    AssertQueueEmpty(session);
+
+    // ---------------------------------------------------------------- case 6: send_feature_report
+    //
+    // A device that refuses the report gets retried until it takes it, and the handler returns
+    // straight away rather than sleeping through the retries. No response is ever sent, success or
+    // failure, matching the reference.
+
+    static const uint8_t featureData[] = {0x0F, 0xAA, 0xBB, 0xCC};
+
+    // Taken on the first attempt: no retry, nothing queued.
+    featureReportFailuresLeft = 0;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, deviceId, 41, featureData, sizeof(featureData));
+    assert(featureReportAttempts == 1);
+    assert(memcmp(featureReportSeen, featureData, sizeof(featureData)) == 0);
+    AssertQueueEmpty(session);
+
+    // Refused three times, then accepted. The handler returns after the first attempt; the rest
+    // happen on the timer, so the device sees four attempts in total and the payload survives the
+    // wait (the caller's buffer is long gone by then).
+    featureReportFailuresLeft = 3;
+    featureReportAttempts = 0;
+    memset(featureReportSeen, 0, sizeof(featureReportSeen));
+    SendFeatureReport(control, deviceId, 42, featureData, sizeof(featureData));
+    assert(featureReportAttempts == 1);
+    for (int i = 0; i < 8 && featureReportAttempts < 4; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 4);
+    assert(memcmp(featureReportSeen, featureData, sizeof(featureData)) == 0);
+    AssertQueueEmpty(session);
+
+    // Refused forever: the retry gives up after 50 attempts and stops, rather than running for the
+    // life of the session.
+    featureReportFailuresLeft = 1000;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, deviceId, 43, featureData, sizeof(featureData));
+    for (int i = 0; i < 200 && featureReportAttempts < 50; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 50);
+    // Nothing more is attempted once the budget is spent.
+    for (int i = 0; i < 4; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 50);
+    AssertQueueEmpty(session);
+
+    // The host relies on the order, so everything that comes after a refused report waits with it. Here
+    // the answer to the first report must not be read before the device has taken it, and the second
+    // report must not go first, or the first one would replace it afterwards.
+    static const uint8_t newerData[] = {0x0F, 0x11, 0x22, 0x33};
+    for (int refusals = 1; refusals <= 2; refusals++) {
+        featureReportFailuresLeft = refusals;
+        featureReportAttempts = 0;
+        featureBytesToProduce = 20;
+        memset(featureReportSeen, 0, sizeof(featureReportSeen));
+        SendFeatureReport(control, deviceId, 44, featureData, sizeof(featureData));
+        SendGetFeatureReport(control, deviceId, 45, 21);
+        SendFeatureReport(control, deviceId, 46, newerData, sizeof(newerData));
+        assert(featureReportAttempts == 1);
+        AssertQueueEmpty(session);
+        for (int i = 0; i < 8 && featureReportAttempts < refusals + 2; i++) {
+            assert(session->hidManager->waitingCommands.size == 3);
+            AssertQueueEmpty(session);
+            PumpPollTick(session);
+        }
+        assert(session->hidManager->waitingCommands.size == 0);
+        assert(featureReportAttempts == refusals + 2);
+        assert(attemptsAtGetFeatureReport == refusals + 1);
+        assert(memcmp(featureReportSeen, newerData, sizeof(newerData)) == 0);
+        response = TakeResponse(session, &owner);
+        assert(response->request_id == 45);
+        assert(response->result == 20);
+        chidmessage_from_remote__free_unpacked(owner, NULL);
+        AssertQueueEmpty(session);
+    }
+
+    // Each report has its own attempts: 50 for the first, and the second is taken after two refusals.
+    featureReportFailuresLeft = 52;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, deviceId, 47, featureData, sizeof(featureData));
+    SendFeatureReport(control, deviceId, 48, newerData, sizeof(newerData));
+    for (int i = 0; i < 200 && session->hidManager->waitingCommands.size > 0; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 53);
+    assert(memcmp(featureReportSeen, newerData, sizeof(newerData)) == 0);
+
+    // A device that refuses everything must not collect commands without end. All are still tried once.
+    featureReportFailuresLeft = 1000;
+    featureReportAttempts = 0;
+    for (int i = 0; i < 200; i++) {
+        SendFeatureReport(control, deviceId, 100 + i, featureData, sizeof(featureData));
+    }
+    for (int i = 0; i < 8 && featureReportAttempts < 169; i++) {
+        PumpPollTick(session);
+    }
+    // Two for the first one, then one for each until only 32 wait, and one for the first of these
+    assert(session->hidManager->waitingCommands.size == 32);
+    assert(featureReportAttempts == 170);
+    featureReportFailuresLeft = 0;
+    for (int i = 0; i < 8 && session->hidManager->waitingCommands.size > 0; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 202);
+
+    // Nothing to send is still a report, and the retry has to keep it too.
+    featureReportFailuresLeft = 1;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, deviceId, 49, NULL, 0);
+    for (int i = 0; i < 8 && featureReportAttempts < 2; i++) {
+        PumpPollTick(session);
+    }
+    assert(featureReportAttempts == 2);
+
+    // Closing the device ends its retries.
+    IHS_HIDManagedDevice *other = IHS_HIDManagerOpenDevice(session->hidManager, "test://1");
+    assert(other != NULL);
+    featureReportFailuresLeft = 1000;
+    featureReportAttempts = 0;
+    SendFeatureReport(control, other->id, 50, featureData, sizeof(featureData));
+    IHS_HIDManagedDeviceClose(other);
+    chidmessage_from_remote__free_unpacked(TakeFromRemote(session), NULL);
+    for (int i = 0; i < 8 && session->hidManager->waitingCommands.size > 0; i++) {
+        PumpPollTick(session);
+    }
+    assert(session->hidManager->waitingCommands.size == 0);
+    assert(featureReportAttempts == 1);
+
+    // Left waiting for IHS_SessionDestroy to free
+    SendFeatureReport(control, deviceId, 51, featureData, sizeof(featureData));
+    SendGetFeatureReport(control, deviceId, 52, 21);
 
     IHS_HIDManagedDeviceClose(managed);
     IHS_HIDManagerRemoveProvider(session->hidManager, provider);

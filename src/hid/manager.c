@@ -41,6 +41,7 @@ IHS_HIDManager *IHS_HIDManagerCreate() {
     IHS_ArrayListInit(&manager->providers, sizeof(IHS_HIDProvider *));
     IHS_ArrayListInit(&manager->devices, sizeof(IHS_HIDManagedDevice *));
     IHS_ArrayListInit(&manager->inputReports, sizeof(IHS_HIDDeviceReportMessage *));
+    IHS_ArrayListInit(&manager->waitingCommands, sizeof(CHIDMessageToRemote *));
     manager->devicesLock = IHS_MutexCreate();
     atomic_init(&manager->reportsPending, false);
     return manager;
@@ -50,6 +51,14 @@ void IHS_HIDManagerDestroy(IHS_HIDManager *manager) {
     if (manager->pollTimer != NULL) {
         IHS_TimerTaskStop(manager->pollTimer);
         manager->pollTimer = NULL;
+    }
+    if (manager->retryTimer != NULL) {
+        IHS_TimerTaskStop(manager->retryTimer);
+        manager->retryTimer = NULL;
+    }
+    for (size_t i = 0, j = manager->waitingCommands.size; i < j; ++i) {
+        chidmessage_to_remote__free_unpacked(
+                *((CHIDMessageToRemote **) IHS_ArrayListGet(&manager->waitingCommands, i)), NULL);
     }
     // Defensively close anything still open. Discovery deinit normally runs CloseAll, but
     // tests / abnormal teardown paths may skip that; the second CloseAll is a no-op once
@@ -72,6 +81,7 @@ void IHS_HIDManagerDestroy(IHS_HIDManager *manager) {
     IHS_ArrayListDeinit(&manager->devices);
     IHS_ArrayListDeinit(&manager->providers);
     IHS_ArrayListDeinit(&manager->inputReports);
+    IHS_ArrayListDeinit(&manager->waitingCommands);
     IHS_MutexDestroy(manager->devicesLock);
     free(manager);
 }

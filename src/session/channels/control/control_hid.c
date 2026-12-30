@@ -35,7 +35,6 @@
 #include "ihs_enumeration.h"
 
 #include <stdlib.h>
-#include <unistd.h>
 
 /**
  * Ceiling on a host-requested read / feature-report length. The reference puts the buffer on the
@@ -43,6 +42,31 @@
  * instead of attempting the allocation. Matches the report holder's own buffer ceiling.
  */
 #define HID_MAX_TRANSFER_LENGTH 8192
+
+/** OnRemoteHIDMessage @ 0x228a64 case 6: ThreadSleep(2) between attempts, 50 attempts in total. */
+#define FEATURE_REPORT_RETRY_INTERVAL_MS 2u
+#define FEATURE_REPORT_MAX_ATTEMPTS 50
+
+/**
+ * If more commands wait, a refused feature report isn't retried, so they can't pile up. Not from the
+ * reference, which can't receive any commands during a retry.
+ */
+#define MAX_WAITING_COMMANDS 32
+
+/**
+ * @return False if the command is a feature report that the device refused
+ */
+static bool HandleCommand(IHS_SessionChannel *channel, IHS_HIDManager *manager, const CHIDMessageToRemote *message);
+
+/**
+ * Add a copy of the command to the end of the queue
+ */
+static bool AddWaitingCommand(IHS_HIDManager *manager, const CHIDMessageToRemote *message);
+
+/**
+ * Retry the first waiting command, and handle the ones after it once it was taken or given up.
+ */
+static uint64_t RetryTick(int runCount, void *context);
 
 static void HandleDeviceOpen(IHS_SessionChannel *channel, IHS_HIDManager *manager, const CHIDMessageToRemote *message);
 
@@ -52,7 +76,10 @@ static void HandleDeviceWrite(IHS_SessionChannel *channel, IHS_HIDManager *manag
 
 static void HandleDeviceRead(IHS_SessionChannel *channel, IHS_HIDManager *manager, const CHIDMessageToRemote *message);
 
-static void HandleDeviceSendFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
+/**
+ * @return False if the device refused the report. A device that is gone is no reason to retry.
+ */
+static bool HandleDeviceSendFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
                                           const CHIDMessageToRemote *message);
 
 static void HandleDeviceGetFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
@@ -84,6 +111,61 @@ static void SendRequestCodeResponse(IHS_SessionChannel *channel, uint32_t reques
 
 void IHS_SessionChannelControlOnHIDMsg(IHS_SessionChannel *channel, const CHIDMessageToRemote *message) {
     IHS_HIDManager *manager = channel->session->hidManager;
+    if (manager->waitingCommands.size > 0) {
+        // The host relies on the order. For example, it reads the answer to a feature report right after it.
+        AddWaitingCommand(manager, message);
+        return;
+    }
+    if (HandleCommand(channel, manager, message) || !AddWaitingCommand(manager, message)) {
+        return;
+    }
+    manager->refusals = 1;
+    manager->retryTimer = IHS_TimerTaskStart(channel->session->base.timers, RetryTick, NULL,
+                                             FEATURE_REPORT_RETRY_INTERVAL_MS, channel);
+}
+
+static bool AddWaitingCommand(IHS_HIDManager *manager, const CHIDMessageToRemote *message) {
+    size_t size = chidmessage_to_remote__get_packed_size(message);
+    uint8_t *packed = malloc(size + 1);
+    if (packed == NULL) {
+        return false;
+    }
+    chidmessage_to_remote__pack(message, packed);
+    CHIDMessageToRemote *copy = chidmessage_to_remote__unpack(NULL, size, packed);
+    free(packed);
+    if (copy == NULL) {
+        return false;
+    }
+    IHS_ArrayListAppend(&manager->waitingCommands, &copy);
+    return true;
+}
+
+static uint64_t RetryTick(int runCount, void *context) {
+    (void) runCount;
+    IHS_SessionChannel *channel = context;
+    IHS_HIDManager *manager = channel->session->hidManager;
+    while (manager->waitingCommands.size > 0) {
+        CHIDMessageToRemote *message = *((CHIDMessageToRemote **) IHS_ArrayListGet(&manager->waitingCommands, 0));
+        if (!HandleCommand(channel, manager, message)) {
+            manager->refusals++;
+            if (manager->refusals < FEATURE_REPORT_MAX_ATTEMPTS &&
+                manager->waitingCommands.size <= MAX_WAITING_COMMANDS) {
+                return FEATURE_REPORT_RETRY_INTERVAL_MS;
+            }
+            IHS_SessionLog(channel->session, IHS_LogLevelWarn, "HID",
+                           "Message %u: SendFeatureReport(id=%u) failed after %d attempts", message->request_id,
+                           message->device_send_feature_report->device, manager->refusals);
+        }
+        IHS_ArrayListRemove(&manager->waitingCommands, 0);
+        chidmessage_to_remote__free_unpacked(message, NULL);
+        manager->refusals = 0;
+    }
+    // Returning 0 ends the task
+    manager->retryTimer = NULL;
+    return 0;
+}
+
+static bool HandleCommand(IHS_SessionChannel *channel, IHS_HIDManager *manager, const CHIDMessageToRemote *message) {
     switch (message->command_case) {
         case CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_OPEN: {
             HandleDeviceOpen(channel, manager, message);
@@ -102,8 +184,7 @@ void IHS_SessionChannelControlOnHIDMsg(IHS_SessionChannel *channel, const CHIDMe
             break;
         }
         case CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_SEND_FEATURE_REPORT: {
-            HandleDeviceSendFeatureReport(channel, manager, message);
-            break;
+            return HandleDeviceSendFeatureReport(channel, manager, message);
         }
         case CHIDMESSAGE_TO_REMOTE__COMMAND_DEVICE_GET_FEATURE_REPORT: {
             HandleDeviceGetFeatureReport(channel, manager, message);
@@ -137,6 +218,7 @@ void IHS_SessionChannelControlOnHIDMsg(IHS_SessionChannel *channel, const CHIDMe
             break;
         }
     }
+    return true;
 }
 
 bool IHS_SessionChannelControlSendHIDMsg(IHS_SessionChannel *channel, const CHIDMessageFromRemote *message) {
@@ -373,7 +455,7 @@ static void HandleDeviceRead(IHS_SessionChannel *channel, IHS_HIDManager *manage
     IHS_BufferClear(&str, true);
 }
 
-static void HandleDeviceSendFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
+static bool HandleDeviceSendFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
                                           const CHIDMessageToRemote *message) {
     CHIDMessageToRemote__DeviceSendFeatureReport *cmd = message->device_send_feature_report;
     IHS_HIDManagedDevice *managed = IHS_HIDManagerFindDeviceByID(manager, cmd->device);
@@ -381,22 +463,13 @@ static void HandleDeviceSendFeatureReport(IHS_SessionChannel *channel, IHS_HIDMa
         IHS_SessionLog(channel->session, IHS_LogLevelVerbose, "HID",
                        "Message %u: SendFeatureReport(id=%u) => (no device)",
                        message->request_id, cmd->device);
-        return;
+        return true;
     }
-    // Mirrors Steam's case 6 in CStreamPlayer::OnRemoteHIDMessage (0x228a64):
-    // retry up to 50 times with 2 ms between attempts. Protects force-feedback /
-    // LED commands from transient HID write failures (busy device, USB hiccup).
-    int ret = -1;
-    for (int attempt = 0; attempt < 50; attempt++) {
-        ret = IHS_HIDDeviceSendFeatureReport(managed->device, cmd->data.data, cmd->data.len);
-        if (ret >= 0) break;
-        usleep(2000);
-    }
-    if (ret < 0) {
-        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "HID",
-                       "Message %u: SendFeatureReport(id=%u) failed after 50 attempts: %d",
-                       message->request_id, cmd->device, ret);
-    }
+    // The reference retries this 50 times, 2 ms apart, to protect force-feedback and LED commands from a
+    // busy device. It sleeps in between, on the thread that receives everything. Here that thread also
+    // runs all timers, so the caller retries from one of those instead. As in the reference, there is
+    // no response in any case.
+    return IHS_HIDDeviceSendFeatureReport(managed->device, cmd->data.data, cmd->data.len) >= 0;
 }
 
 static void HandleDeviceGetFeatureReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
@@ -537,11 +610,11 @@ static void HandleDeviceStartInputReports(IHS_SessionChannel *channel, IHS_HIDMa
     }
 
     IHS_HIDReportHolderSetReportLength(&managed->reportHolder, cmd->length);
-    if (IHS_HIDDeviceStartInputReports(managed->device, cmd->length) == 0) {
-        // Here we assume this managed has generated one full report, and send it right away.
-        // This design may require change later...
-        IHS_SessionHIDSendReport(channel->session);
-    }
+    // No response, and no send: case 11 of CStreamPlayer::OnRemoteHIDMessage @ 0x228a64 only starts
+    // the stream. IHS_HIDDeviceStartInputReports latches a full-report request and the provider
+    // appends the opening state, which marks the manager pending; the poll tick flushes it within
+    // one interval, batched with anything else that lands meanwhile.
+    IHS_HIDDeviceStartInputReports(managed->device, cmd->length);
 }
 
 static void HandleDeviceRequestFullReport(IHS_SessionChannel *channel, IHS_HIDManager *manager,
@@ -556,11 +629,10 @@ static void HandleDeviceRequestFullReport(IHS_SessionChannel *channel, IHS_HIDMa
         return;
     }
 
-    if (IHS_HIDDeviceRequestFullReport(managed->device) == 0) {
-        // Here we assume this device has generated one full report, and send it right away.
-        // This design may require change later...
-        IHS_SessionHIDSendReport(channel->session);
-    }
+    // Same as case 11: the reference's case 12 only calls CHIDDeviceReportGenerator::RequestFullReport
+    // @ 0x20c840 to set the latch. The latch outranks the identical-state dedup, so the report goes
+    // out on the next tick even when nothing has changed since the last send.
+    IHS_HIDDeviceRequestFullReport(managed->device);
 }
 
 static void HandleDeviceDisconnect(IHS_SessionChannel *channel, IHS_HIDManager *manager,
