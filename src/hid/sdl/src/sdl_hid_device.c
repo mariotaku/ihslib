@@ -112,6 +112,9 @@ static void DeviceOpened(IHS_HIDDevice *device) {
     IHS_HIDDeviceSDL *deviceSdl = (IHS_HIDDeviceSDL *) device;
     IHS_HIDReportSDLInit(&deviceSdl->states.previous);
     IHS_HIDReportSDLInit(&deviceSdl->states.current);
+    deviceSdl->reporting = false;
+    // The first read returns the state even if nothing has been touched yet
+    deviceSdl->unread = true;
 }
 
 static void DeviceFree(IHS_HIDDevice *device) {
@@ -137,14 +140,25 @@ static void DeviceClose(IHS_HIDDevice *device) {
 }
 
 static int DeviceRead(IHS_HIDDevice *device, IHS_Buffer *dest, size_t length, uint32_t timeoutMs) {
-    (void) device;
+    // CHIDDeviceSDLGamepad::Read @ 0x153428 doesn't wait either
     (void) timeoutMs;
-    uint8_t *pointer = IHS_BufferPointerForAppend(dest, length);
-    if (pointer == NULL) {
-        return -1;
+    IHS_HIDDeviceSDL *sdl = (IHS_HIDDeviceSDL *) device;
+    if (length > sizeof(IHS_HIDStateSDL)) {
+        length = sizeof(IHS_HIDStateSDL);
     }
-    memset(pointer, 0, length);
-    return (int) length;
+    IHS_HIDDeviceLock(device);
+    bool unread = sdl->unread;
+    if (unread) {
+        // Still unread if the buffer has no space for it
+        sdl->unread = IHS_BufferAppendMem(dest, (const uint8_t *) &sdl->states.current, length) != length;
+    }
+    bool failed = sdl->unread;
+    IHS_HIDDeviceUnlock(device);
+    if (!unread) {
+        // Nothing new is 0 and no data. Zeros would tell the host that every button was released.
+        return SDL_GameControllerGetAttached(sdl->controller) ? 0 : -1;
+    }
+    return failed ? -1 : (int) length;
 }
 
 static int DeviceSendFeatureReport(IHS_HIDDevice *device, const uint8_t *data, size_t dataLen) {
@@ -183,6 +197,8 @@ static int DeviceStartInputReports(IHS_HIDDevice *device, size_t length) {
     (void) length;
     IHS_HIDDeviceSDL *sdl = (IHS_HIDDeviceSDL *) device;
     IHS_HIDDeviceLock(device);
+    sdl->reporting = true;
+    sdl->unread = false;
     IHS_HIDDeviceReportAddFull(device, (const uint8_t *) &sdl->states.current, 48);
     sdl->states.previous = sdl->states.current;
     IHS_HIDDeviceUnlock(device);

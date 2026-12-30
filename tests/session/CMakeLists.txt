@@ -29,6 +29,9 @@ target_link_libraries(ihstest_stream_limits PRIVATE ihs-test-session)
 ihs_add_test(control_keyboard test_control_keyboard.c)
 target_link_libraries(ihstest_control_keyboard PRIVATE ihs-test-session)
 
+ihs_add_test(control_hid test_control_hid.c)
+target_link_libraries(ihstest_control_hid PRIVATE ihs-test-session)
+
 ihs_add_test(frame_stats test_frame_stats.c)
 
 ihs_add_test(input_mark test_input_mark.c)
