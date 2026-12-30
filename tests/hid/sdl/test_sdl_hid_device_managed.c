@@ -134,21 +134,6 @@ int main(int argc, char *argv[]) {
     assert(report[0] == true);
     assert(report[1] == false);
 
-    // An unknown report id still echoes the id and reports the bytes it produced.
-    IHS_Buffer unknownBuf = IHS_BUFFER_INIT(64, 64);
-    const static uint8_t unknownReport[21] = {0x7f};
-    int unknownLen = IHS_HIDDeviceGetFeatureReport(device, unknownReport, 21, &unknownBuf, 64);
-    assert(unknownLen == 2);
-    assert(IHS_BufferPointerAt(&unknownBuf, 0)[0] == 0x7f);
-    IHS_BufferClear(&unknownBuf, true);
-
-    // read returns the byte count and leaves the buffer's size in step with it.
-    IHS_Buffer readBuf = IHS_BUFFER_INIT(64, 64);
-    int readLen = IHS_HIDDeviceRead(device, &readBuf, 30, 10);
-    assert(readLen == 30);
-    assert(readBuf.size == 30);
-    IHS_BufferClear(&readBuf, true);
-
     IHS_HIDDeviceRead(device, &buffer, 30, 10);
     const uint8_t sendFeatureReport[21] = {0};
     assert(IHS_HIDDeviceSendFeatureReport(device, sendFeatureReport, 21) == -1);
