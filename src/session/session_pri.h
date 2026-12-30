@@ -31,6 +31,7 @@
 #include "base.h"
 #include "packet.h"
 #include "retransmission.h"
+#include "host_clock.h"
 #include "input_mark.h"
 
 #include "channels/channel.h"
@@ -101,6 +102,8 @@ struct IHS_Session {
      * carries its own lock rather than borrowing the base lock off the 60 fps path.
      */
     IHS_SessionInputMarks inputMarks;
+    /** How far the host's clock is from ours, to compare the times in its packets with our own. */
+    IHS_SessionHostClock hostClock;
     /**
      * Pending coalesced pointer motion, mirroring the per-source slot CStreamPlayer keeps at
      * +0x920 and folds together in QueueMouseMotion @ 0x22d120. Absolute position overwrites,
@@ -163,6 +166,12 @@ bool IHS_SessionSendPacket(IHS_Session *session, IHS_SessionPacket *packet);
  * @return
  */
 bool IHS_SessionQueuePacket(IHS_Session *session, IHS_SessionPacket *packet, bool retransmit);
+
+/**
+ * Learn the host's clock from its answer to one of our packets: an ACK, or the one that accepts the connection. Both
+ * start with the time of our packet.
+ */
+void IHS_SessionReceivedAnswer(IHS_Session *session, const IHS_SessionPacket *packet);
 
 bool IHS_SessionSendControlMessage(IHS_Session *session, EStreamControlMessage type, const ProtobufCMessage *message);
 

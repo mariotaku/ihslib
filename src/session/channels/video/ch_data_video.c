@@ -29,6 +29,7 @@
 #include "session/channels/ch_data.h"
 #include "ch_data_video.h"
 #include "partial_frames.h"
+#include "frame_stats.h"
 
 #include "ihs_timer.h"
 
@@ -48,18 +49,27 @@ typedef struct IHS_SessionChannelVideo {
     IHS_StreamVideoConfig config;
     struct {
         uint16_t expectedSequence;
-        uint16_t lastFrameId;
         uint16_t frameCounter;
         uint64_t waitingKeyFrame;
         uint64_t lastStatsTime;
         bool frameFinished;
+        /**
+         * Id of the last frame that finished assembly, as CStreamDecoderVideo+0x13e is advanced by
+         * OnThink @ 0x205d18 — once per reassembled frame, before it is handed to the decoder.
+         */
+        uint16_t previousFrameId;
+        /** False until the first frame completes, so the gap fill has a floor to work from. */
+        bool previousFrameIdValid;
     } states;
     struct {
         uint16_t expectedSubFrameStart;
+        /** Id of the frame currently in `buffer`, taken from the fragment that finished it. */
+        uint16_t id;
         IHS_VideoPartialFrames partial;
         IHS_Buffer buffer;
         IHS_StreamVideoFrameFlag flags;
     } frame;
+    IHS_VideoFrameStatsRing frameStats;
     IHS_TimerTask *statsTimer;
     IHS_Mutex *stateMutex;
 } IHS_SessionChannelVideo;
@@ -101,6 +111,19 @@ static IHS_StreamVideoSubmitResult SubmitFrame(IHS_SessionChannel *channel, IHS_
 static uint64_t ReportVideoStats(int runCount, void *data);
 
 /**
+ * Send what this channel observed by itself, for an application that doesn't report its frames.
+ * @param latestFrameId Id of the last frame in the accumulator
+ */
+static void SendObservedFrameStats(IHS_SessionChannel *channel, const IHS_VideoFrameStatsAccumulator *accumulator,
+                                   uint16_t latestFrameId);
+
+/**
+ * Send what the application reported through IHS_SessionReportVideoFrameStage and
+ * IHS_SessionReportVideoFrameComplete.
+ */
+static void SendReportedFrameStats(IHS_SessionChannel *channel);
+
+/**
  * Append one data frame into partial video frames list
  * @param channel Channel instance
  * @param data Data frame body
@@ -123,10 +146,13 @@ static void CheckPartialOverflow(IHS_SessionChannel *channel);
 static void DiscardPending(IHS_SessionChannelVideo *channel);
 
 /**
- * Apply a decoder reset requested by SubmitFrame, mirroring CStreamClient::HandlePendingResets
- * @ 0x1fbed4. Must be called with stateMutex held.
+ * Report every frame id skipped over by a keyframe-driven reset, mirroring the loop at the head of
+ * CStreamDecoderVideo::DecodeFrame @ 0x205638.
  * @param channel Channel instance
+ * @param frameId Id of the arriving keyframe
  */
+static void ReportSkippedFrames(IHS_SessionChannelVideo *channel, uint16_t frameId);
+
 /**
  * Drop the assembly state and wait for a keyframe after the decoder rejected a frame, mirroring
  * CStreamDecoderVideo::StopDecoding @ 0x205574. Must be called with stateMutex held.
@@ -169,6 +195,9 @@ static void ChannelVideoInit(IHS_SessionChannel *channel, const void *config) {
         memcpy(videoCh->config.codecData, message->codec_data.data, message->codec_data.len);
     }
     videoCh->stateMutex = IHS_MutexCreate();
+    // CStreamDecoderVideo's ctor @ 0x20528c seeds previousFrameId with 0xffff.
+    videoCh->states.previousFrameId = 0xFFFF;
+    IHS_VideoFrameStatsRingInit(&videoCh->frameStats);
     IHS_BufferInit(&videoCh->frame.buffer, 128 * 1024/*128KB*/, IHS_SESSION_DATA_FRAME_MAX_SIZE);
     IHS_VideoPartialFramesInit(&videoCh->frame.partial);
     IHS_SessionChannelDataInit(channel, 2048);
@@ -206,29 +235,55 @@ static bool DataStart(IHS_SessionChannel *channel) {
 
 static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrameHeader *header, IHS_Buffer *body) {
     IHS_SessionChannelVideo *videoCh = (IHS_SessionChannelVideo *) channel;
+    if (header == NULL) {
+        // A data frame too short to carry a header has no frame id or timestamp, so there is
+        // nothing to assemble it into. ch_data.c passes NULL for those.
+        return;
+    }
     IHS_VideoFrameHeader vhead;
     IHS_BufferOffsetBy(body, (int) VideoFrameHeaderParse(&vhead, IHS_BufferPointer(body)));
 
     /* Seed events 5 (FrameEventStart) / 12 (FrameEventSend) / 13 (FrameEventRecv)
-     * for this frame in the stats aggregator. Done outside the videoCh mutex so
-     * the aggregator's own lock orders independently. Mirrors Steam's
-     * RecordFrameReceived (0x001faac4): the partial-frame header carries the
-     * sender's frame timestamp; we treat it as both event 5 and event 12 (we
-     * do not yet maintain a separate sender-send timestamp), and stamp event
-     * 13 with the local recv clock. */
+     * for this frame in the stats aggregator, which the application's own reports
+     * are added to. Done outside the videoCh mutex so the aggregator's own lock
+     * orders independently. Mirrors Steam's RecordFrameReceived (0x001faac4). */
+    const uint32_t frameTimestamp = header->timestamp - header->hostClockOffset;
+    const uint32_t sendTimestamp = header->sendTimestamp - header->hostClockOffset;
+    // 0 if the frame reflects no input
+    const uint32_t inputRecvTimestamp = header->inputRecvTimestamp != 0
+                                        ? header->inputRecvTimestamp - header->hostClockOffset : 0;
     if (channel->session->frameStats != NULL) {
         IHS_FrameStatsRecordReceived(channel->session->frameStats, header->id,
-                                     header->timestamp, header->timestamp,
-                                     IHS_SessionPacketTimestamp(), 0 /* frameSize unknown until assembly */,
-                                     0 /* inputMark — not yet on the wire here */);
+                                     frameTimestamp, sendTimestamp, header->recvTimestamp,
+                                     0 /* frameSize unknown until assembly */, header->inputMark);
     }
 
     IHS_MutexLock(videoCh->stateMutex);
 
+    // Claim the frame's statistics slot before anything can discard it, as RecordFrameReceived
+    // @ 0x1faac4 does off OnDataPacket.
+    IHS_VideoFrameStatsReceived(&videoCh->frameStats, &(IHS_VideoFrameStatsInfo) {
+            .frameId = header->id,
+            .frameTimestamp = frameTimestamp,
+            .sendTimestamp = sendTimestamp,
+            .recvTimestamp = header->recvTimestamp,
+            .inputMark = header->inputMark,
+            .hasInputMark = header->hasInputMark,
+            .inputEventTimestamp = header->inputEventTimestamp,
+            .inputSendTimestamp = header->inputSendTimestamp,
+            .inputRecvTimestamp = inputRecvTimestamp,
+    });
+
     if (vhead.flags & VideoFrameFlagKeyFrame) {
+        // The reference reports the skipped ids before flushing, so the fragments about to be
+        // dropped are still queued while the events are emitted (0x205638 precedes 0x2056b4).
+        ReportSkippedFrames(videoCh, header->id);
         DiscardPending(videoCh);
         videoCh->states.waitingKeyFrame = 0;
         videoCh->states.expectedSequence = vhead.sequence;
+        // One id back, so the keyframe itself stays outstanding and is closed out by assembly.
+        videoCh->states.previousFrameId = header->id - 1;
+        videoCh->states.previousFrameIdValid = true;
         IHS_SessionLog(channel->session, IHS_LogLevelDebug, "Video", "Coming keyframe");
     }
     if (videoCh->states.waitingKeyFrame > 0) {
@@ -249,7 +304,6 @@ static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrame
         }
     }
     videoCh->states.expectedSequence = vhead.sequence + 1;
-    videoCh->states.lastFrameId = header->id;
     if (videoCh->states.waitingKeyFrame > 0) {
         goto unlock;
     }
@@ -276,6 +330,17 @@ static void DataReceived(IHS_SessionChannel *channel, const IHS_SessionDataFrame
 
     if (AssembleFrame(channel)) {
         IHS_StreamVideoSubmitResult result = SubmitFrame(channel, &videoCh->frame.buffer, videoCh->frame.flags);
+        // ihslib hands the frame to the application and never hears about presentation, so an
+        // accepted frame is the closest thing this layer has to IStreamPlayer's Displayed
+        // (0x1856d4), and a decoder reporting it lost is FinalDecode's failure path (0x203824).
+        // DroppedDecodeCorrupt is that path's initial result, which survives only when no accelerator
+        // is configured; a real hardware failure has CMarvellAccel::BDecodeFrame @ 0x408adc overwrite
+        // it with DroppedReset first. ihslib has no accelerator concept — the application's decoder is
+        // the whole decode path — so the un-overwritten value is the honest one to report.
+        IHS_VideoFrameStatsComplete(&videoCh->frameStats, videoCh->frame.id,
+                                    result == IHS_StreamVideoSubmitOK ? k_EStreamFrameResultDisplayed
+                                                                      : k_EStreamFrameResultDroppedDecodeCorrupt,
+                                    IHS_SessionPacketTimestamp());
         IHS_BufferClear(&videoCh->frame.buffer, false);
         videoCh->frame.flags = 0;
         videoCh->states.frameFinished = false;
@@ -347,6 +412,11 @@ static bool AssembleFrame(IHS_SessionChannel *channel) {
         }
         if (partial->header.flags & VideoFrameFlagFrameFinish) {
             videoCh->states.frameFinished = true;
+            videoCh->frame.id = partial->frameId;
+            // OnThink @ 0x205d18 advances the id here — once per reassembled frame, before the
+            // decoder sees it, so a decode failure does not roll it back.
+            videoCh->states.previousFrameId = partial->frameId;
+            videoCh->states.previousFrameIdValid = true;
         }
         IHS_BufferClear(&partial->data, true);
         IHS_VideoPartialFramesRemove(&videoCh->frame.partial, partial);
@@ -410,17 +480,35 @@ static void CheckPartialOverflow(IHS_SessionChannel *channel) {
 static void ApplyDecoderReset(IHS_SessionChannel *channel) {
     IHS_SessionChannelVideo *videoCh = (IHS_SessionChannelVideo *) channel;
     // A reset lands on CStreamDecoderVideo::StopDecoding @ 0x205574, which flushes every queued
-    // fragment and the half-assembled frame (FlushPendingData @ 0x206134), clears the assembly
-    // state and waits for a keyframe. expectedSequence is deliberately untouched — the reference
-    // does not reset it across a decoder reset.
+    // fragment and the half-assembled frame (FlushPendingData @ 0x206134), clears frameFinished
+    // and waits for a keyframe. expectedSequence and previousFrameId are deliberately untouched —
+    // the reference does not reset either across a decoder reset.
     IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Video", "Decoder reset, request keyframe");
     DiscardPending(videoCh);
     videoCh->states.frameFinished = false;
     videoCh->states.waitingKeyFrame = IHS_TimerNow();
     // Second request of the pair. HandlePendingResets sends one once the reset completes, on top of
     // the one FinalDecode @ 0x203844 already sent from the decoder thread; this is the one that
-    // arms the retry window above, so it must come after waitingKeyFrame is set.
+    // arms the retry window above, so it is the one that must come after waitingKeyFrame is set.
     IHS_SessionChannelDataLost(channel);
+}
+
+static void ReportSkippedFrames(IHS_SessionChannelVideo *channel, uint16_t frameId) {
+    if (!channel->states.previousFrameIdValid) {
+        // Nothing has completed yet, so there is no floor to count up from. The reference starts
+        // from its 0xffff seed and reports every id below the first keyframe's; with a ring that is
+        // still empty those events go nowhere, so skip the walk entirely.
+        return;
+    }
+    uint16_t skipped = IHS_VideoFrameStatsGapSize(channel->states.previousFrameId, frameId);
+    if (skipped > IHS_VIDEO_FRAME_STATS_RING_SIZE) {
+        IHS_SessionLog(((IHS_SessionChannel *) channel)->session, IHS_LogLevelWarn, "Video",
+                       "Keyframe %u is %u frames past %u, not reporting the gap", frameId, skipped,
+                       channel->states.previousFrameId);
+        return;
+    }
+    IHS_VideoFrameStatsReportSkipped(&channel->frameStats, channel->states.previousFrameId, frameId,
+                                     IHS_SessionPacketTimestamp());
 }
 
 static void DiscardPending(IHS_SessionChannelVideo *channel) {
@@ -471,9 +559,9 @@ static IHS_StreamVideoSubmitResult SubmitFrame(IHS_SessionChannel *channel, IHS_
     void *context = session->callbackContexts.video;
     IHS_StreamVideoSubmitResult result = callbacks->submit(session, data, flags, context);
     if (result == IHS_StreamVideoSubmitReportLost) {
+        IHS_SessionLog(session, IHS_LogLevelInfo, "Video", "Decoder reported frame lost.");
         // The immediate request of the pair, as FinalDecode sends one at 0x203844 before the reset
         // it asked for has run. The caller applies the reset, which sends the second.
-        IHS_SessionLog(session, IHS_LogLevelInfo, "Video", "Decoder reported frame lost.");
         IHS_SessionChannelDataLost(channel);
     } else if (result == IHS_StreamVideoSubmitError) {
         IHS_SessionLog(session, IHS_LogLevelError, "Video", "Decoder reported unrecoverable error.");
@@ -482,15 +570,28 @@ static IHS_StreamVideoSubmitResult SubmitFrame(IHS_SessionChannel *channel, IHS_
     return result;
 }
 
-static uint64_t ReportVideoStats(int runCount, void *data) {
-    (void) runCount;
-    IHS_SessionChannel *channel = data;
+/**
+ * SendFrameEvents @ 0x1fb4f0, on the 1 Hz gate HandleStreaming @ 0x1f7b34 puts it behind. The
+ * reference sends this on the stats channel with a leading k_EStreamStatsFrameEvents byte — not on
+ * the control channel — and sends nothing at all when the drain found no frames.
+ *
+ * Frames are recorded twice: by this channel, which knows when a frame was submitted but nothing of
+ * what the decoder does with it, and in the session's aggregator, which the application can add
+ * decode and display times to. The host expects one report, so only one of them is sent.
+ */
+void IHS_SessionChannelVideoReportStats(IHS_SessionChannel *channel) {
     IHS_SessionChannelVideo *videoCh = (IHS_SessionChannelVideo *) channel;
-    IHS_Session *session = channel->session;
-
-    /* FPS log lives entirely under videoCh's lock since it touches frameCounter
-     * which is incremented inside the receive critical section. */
+    IHS_FrameStatsAggregator *reported = channel->session->frameStats;
     IHS_MutexLock(videoCh->stateMutex);
+
+    // Drained even if it's not going to be sent, so the ring doesn't fill up with old frames.
+    IHS_VideoFrameStatsAccumulator accumulator;
+    IHS_VideoFrameStatsAccumulatorInit(&accumulator);
+    size_t drained = IHS_VideoFrameStatsDrain(&videoCh->frameStats, &accumulator, IHS_SessionPacketTimestamp());
+    // The window ends at the last frame reported, which is the last one that made it to the
+    // application — not the newest id received.
+    uint16_t latestFrameId = videoCh->frameStats.sendCursor;
+
     uint64_t now = IHS_TimerNow();
     uint64_t elapsedMs = now - videoCh->states.lastStatsTime;
     double fps = elapsedMs > 0 ? (videoCh->states.frameCounter * 1000.0) / (double) elapsedMs : 0.0;
@@ -499,21 +600,48 @@ static uint64_t ReportVideoStats(int runCount, void *data) {
     videoCh->states.lastStatsTime = now;
     IHS_MutexUnlock(videoCh->stateMutex);
 
-    /* Drain the per-frame stats aggregator into the accumulator and ship one
-     * CFrameStatsListMsg over the stats channel. Matches Steam's
-     * CStreamClient::SendFrameEvents (0x001fb4f0) — 1 Hz, video only, packet
-     * suppressed when nothing was folded. */
-    if (session->frameStats == NULL) {
-        return 1000;
+    if (reported != NULL && IHS_FrameStatsAggregatorIsAppReporting(reported)) {
+        SendReportedFrameStats(channel);
+    } else if (drained > 0) {
+        SendObservedFrameStats(channel, &accumulator, latestFrameId);
     }
+}
+
+static uint64_t ReportVideoStats(int runCount, void *data) {
+    (void) runCount;
+    IHS_SessionChannelVideoReportStats(data);
+    return 1000;
+}
+
+static void SendObservedFrameStats(IHS_SessionChannel *channel, const IHS_VideoFrameStatsAccumulator *accumulator,
+                                   uint16_t latestFrameId) {
+    CFrameStatsListMsg message = CFRAME_STATS_LIST_MSG__INIT;
+    message.data_type = k_EStreamingVideoData;
+    message.latest_frame_id = latestFrameId;
+    // Per-frame rows are the reference's sendFullFrameStats mode (CStreamClient+0x160), which is
+    // off unless the on-screen stats overlay turns it on, so only the accumulated values go out.
+    // Unlike the reference there are no network samples to add — RTT, bitrates and packet loss have
+    // no equivalent here yet — so a tick that accumulated nothing has nothing worth sending.
+    if (IHS_VideoFrameStatsAccumulatorFill(accumulator, &message)) {
+        IHS_SessionChannel *statsChannel = IHS_SessionChannelFor(channel->session, IHS_SessionChannelIdStats);
+        if (statsChannel != NULL) {
+            IHS_SessionChannelStatsSend(statsChannel, k_EStreamStatsFrameEvents, (const ProtobufCMessage *) &message,
+                                        IHS_PACKET_ID_NEXT);
+        }
+        IHS_VideoFrameStatsListClear(&message);
+    }
+}
+
+static void SendReportedFrameStats(IHS_SessionChannel *channel) {
+    IHS_Session *session = channel->session;
     uint16_t latest = 0;
     size_t folded = IHS_FrameStatsAggregatorDrain(session->frameStats, &latest);
     if (folded == 0) {
-        return 1000;
+        return;
     }
     IHS_SessionChannel *stats = IHS_SessionChannelFor(session, IHS_SessionChannelIdStats);
     if (stats == NULL) {
-        return 1000;
+        return;
     }
 
     CFrameStatsListMsg message = CFRAME_STATS_LIST_MSG__INIT;
@@ -556,5 +684,4 @@ static uint64_t ReportVideoStats(int runCount, void *data) {
     IHS_SessionChannelStatsSend(stats, k_EStreamStatsFrameEvents, (const ProtobufCMessage *) &message,
                                 IHS_PACKET_ID_NEXT);
     IHS_FrameStatsAccumulatorReset(accum);
-    return 1000;
 }
