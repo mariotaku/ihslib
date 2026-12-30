@@ -42,6 +42,12 @@ typedef struct IHS_HIDDeviceInfo IHS_HIDDeviceInfo;
 
 #pragma clang diagnostic push
 #pragma ide diagnostic ignored "OCUnusedGlobalDeclarationInspection"
+/**
+ * What a gamepad has, as the host is told. Names and values are from Steam's own interface (ATTRIBCAP_*, December 2026).
+ * The rest are the IHS_HID_CAP_* macros below, as an enum can't hold them.
+ *
+ * Steam believes these. For example, it only sets the light of a gamepad with IHS_HID_CAP_LED_COLOR.
+ */
 typedef enum IHS_HIDDeviceCaps {
     IHS_HID_CAP_ABXY = 0x00000001,
     IHS_HID_CAP_DPAD = 0x00000002,
@@ -53,19 +59,67 @@ typedef enum IHS_HIDDeviceCaps {
     IHS_HID_CAP_BACK = 0x00000080,
     IHS_HID_CAP_START = 0x00000100,
     IHS_HID_CAP_GUIDE = 0x00000200,
-    IHS_HID_CAP_PADDLE_1 = 0x00000400 /*Paddle 1*/,
-    IHS_HID_CAP_UNK_1 = 0x00000800 /*Gamepad uses this: PS4, PS5*/,
-    IHS_HID_CAP_UNK_2 = 0x00001000 /*Gamepad uses this: PS4, PS5*/,
-    IHS_HID_CAP_XINPUT_OR_HIDAPI = 0x00004000 /*XInput and HIDAPI*/,
-    IHS_HID_CAP_UNK_3 = 0x00010000 /*Gamepad uses this: PS4, PS5, Xbox Elite*/,
-    IHS_HID_CAP_UNK_4 = 0x00020000 /*Gamepad uses this: PS4, PS5, Xbox Elite*/,
-    IHS_HID_CAP_UNK_5 = 0x00040000 /*Gamepad uses this: PS4, PS5*/,
-    IHS_HID_CAP_NOT_XINPUT_HIDAPI = 0x00100000 /*Not XInput and not HIDAPI?*/,
-    IHS_HID_CAP_PADDLE_3 = 0x00400000 /*Paddle 3*/,
-    IHS_HID_CAP_MISC_1 = 0x00800000 /*Misc 1*/,
-    IHS_HID_CAP_UNK_6 = 0x01000000,
-    IHS_HID_CAP_UNK_7 = 0x02000000 /*Gamepad uses this: PS4, PS5*/,
+    /** Any button on the back */
+    IHS_HID_CAP_GRIPS = 0x00000400,
+    IHS_HID_CAP_GYRO = 0x00000800,
+    IHS_HID_CAP_TRACKPAD = 0x00001000,
+    IHS_HID_CAP_HAPTICS = 0x00002000,
+    IHS_HID_CAP_RUMBLE = 0x00004000,
+    IHS_HID_CAP_PRESSURE = 0x00008000,
+    /** A light, possibly with a single color */
+    IHS_HID_CAP_LED = 0x00010000,
+    IHS_HID_CAP_LED_COLOR = 0x00020000,
+    /** The motion sensors need calibration by Steam. Steam's client says this of every gyro that SDL reads. */
+    IHS_HID_CAP_UNCALIBRATED_IMU = 0x00040000,
+    IHS_HID_CAP_GENERATED_SERIAL = 0x00080000,
+    /** Buttons are in SDL's order. Steam's client says this of every gamepad. */
+    IHS_HID_CAP_SDL_BINDINGS = 0x00100000,
+    IHS_HID_CAP_EMULATED_RUMBLE = 0x00200000,
+    /** Two buttons on each side of the back. Comes with IHS_HID_CAP_GRIPS. */
+    IHS_HID_CAP_UPPER_GRIPS = 0x00400000,
+    /** The capture, share or microphone button. It's SDL_CONTROLLER_BUTTON_MISC1. */
+    IHS_HID_CAP_CAPTURE = 0x00800000,
+    /** Sticks that feel a touch */
+    IHS_HID_CAP_TOUCH_STICKS = 0x01000000,
+    /** The trackpad is in the middle, as on PS4 and PS5 controllers. Comes with IHS_HID_CAP_TRACKPAD. */
+    IHS_HID_CAP_CENTER_TRACKPAD = 0x02000000,
+    /** A is on the right and B at the bottom, while the state has the bottom one as A */
+    IHS_HID_CAP_NINTENDO_LAYOUT = 0x04000000,
+    /** The system takes the guide button for itself */
+    IHS_HID_CAP_CANT_READ_GUIDE = 0x08000000,
+    /** Of the buttons on the back, there are only SDL's paddles 1 and 2. Comes with IHS_HID_CAP_GRIPS. */
+    IHS_HID_CAP_GRIPS_FLIPPED = 0x10000000,
+    /** Lights that show the number of the player */
+    IHS_HID_CAP_PLAYER_LED = 0x20000000,
+    IHS_HID_CAP_AUX_CAPACITANCE = 0x40000000,
+
+    /* Names from before the meaning was known. The values are the same. */
+    IHS_HID_CAP_PADDLE_1 = IHS_HID_CAP_GRIPS,
+    IHS_HID_CAP_UNK_1 = IHS_HID_CAP_GYRO,
+    IHS_HID_CAP_UNK_2 = IHS_HID_CAP_TRACKPAD,
+    IHS_HID_CAP_XINPUT_OR_HIDAPI = IHS_HID_CAP_RUMBLE,
+    IHS_HID_CAP_UNK_3 = IHS_HID_CAP_LED,
+    IHS_HID_CAP_UNK_4 = IHS_HID_CAP_LED_COLOR,
+    IHS_HID_CAP_UNK_5 = IHS_HID_CAP_UNCALIBRATED_IMU,
+    IHS_HID_CAP_NOT_XINPUT_HIDAPI = IHS_HID_CAP_SDL_BINDINGS,
+    IHS_HID_CAP_PADDLE_3 = IHS_HID_CAP_UPPER_GRIPS,
+    IHS_HID_CAP_MISC_1 = IHS_HID_CAP_CAPTURE,
+    IHS_HID_CAP_UNK_6 = IHS_HID_CAP_TOUCH_STICKS,
+    IHS_HID_CAP_UNK_7 = IHS_HID_CAP_CENTER_TRACKPAD,
 } IHS_HIDDeviceCaps;
+
+/** More buttons without a name. Steam counts from 0, SDL3 from 2: these are its SDL_GAMEPAD_BUTTON_MISC2 to 6. */
+#define IHS_HID_CAP_MISC0_BUTTON (UINT64_C(1) << 31)
+#define IHS_HID_CAP_MISC1_BUTTON (UINT64_C(1) << 32)
+#define IHS_HID_CAP_MISC2_BUTTON (UINT64_C(1) << 33)
+#define IHS_HID_CAP_MISC3_BUTTON (UINT64_C(1) << 34)
+#define IHS_HID_CAP_MISC4_BUTTON (UINT64_C(1) << 35)
+/** Steam's client never sets the next three. */
+#define IHS_HID_CAP_MISC5_BUTTON (UINT64_C(1) << 36)
+#define IHS_HID_CAP_MISC6_BUTTON (UINT64_C(1) << 37)
+#define IHS_HID_CAP_MISC7_BUTTON (UINT64_C(1) << 38)
+/** A second gyro in the left half */
+#define IHS_HID_CAP_GYRO_LEFT (UINT64_C(1) << 39)
 #pragma clang diagnostic pop
 
 typedef struct IHS_HIDDeviceInfo {
@@ -78,6 +132,14 @@ typedef struct IHS_HIDDeviceInfo {
     /** Device Product ID */
     uint16_t product_id;
     uint16_t product_version;
+    /**
+     * What the device has: IHS_HID_CAP_* values. Like Steam's client, ihslib adds the buttons and triggers from
+     * IHS_HID_CAP_STICKBTNS to IHS_HID_CAP_GUIDE to all devices.
+     *
+     * 0 means that it's not known. The host is then told what it was before this member existed: a gamepad with rumble,
+     * a colored light and a capture button.
+     */
+    uint64_t caps;
 } IHS_HIDDeviceInfo;
 
 typedef struct IHS_HIDDeviceClass IHS_HIDDeviceClass;

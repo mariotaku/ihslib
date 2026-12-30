@@ -151,6 +151,19 @@ static void InputThread(void *context) {
     }
 }
 
+/** The host turns the motion sensors on, and reads in the state that they are. */
+static void TestSensors(void) {
+    IHS_HIDManagedDevice *managed = Open();
+    const IHS_HIDStateSDL *state = &((IHS_HIDDeviceSDL *) managed->device)->states.current;
+    uint8_t sensors[9] = {0x08, 0x01};
+    assert(IHS_HIDDeviceWrite(managed->device, sensors, sizeof(sensors)) == 0);
+    assert(state->flags == (IHS_HID_STATE_SDL_GYRO | IHS_HID_STATE_SDL_ACCEL));
+    sensors[1] = 0;
+    assert(IHS_HIDDeviceWrite(managed->device, sensors, sizeof(sensors)) == 0);
+    assert(state->flags == 0);
+    IHS_HIDManagedDeviceClose(managed);
+}
+
 /** Input arrives on another thread than the host's commands. ThreadSanitizer reports it if they clash. */
 static void TestCommandsDuringInput(void) {
     IHS_HIDManagedDevice *managed = Open();
@@ -179,6 +192,34 @@ static void FeatureExpecting(IHS_HIDManagedDevice *managed, uint8_t number, cons
     assert(data.size == 21);
     assert(memcmp(IHS_BufferPointer(&data), expected, 21) == 0);
     IHS_BufferClear(&data, true);
+}
+
+/** What the controller is and has. This one has no light or motion sensors, and rumble if SDL says so or is too old. */
+static void TestAttributes(void) {
+    IHS_HIDManagedDevice *managed = Open();
+    SDL_Joystick *joystick = SDL_GameControllerGetJoystick(controller);
+    const SDL_JoystickGUID guid = SDL_JoystickGetGUID(joystick);
+    assert(guid.data[14] != 'x' && guid.data[14] != 'h');
+    uint8_t attributes[20] = {1, 0};
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
+    attributes[2] = 43; // Type: virtual
+#else
+    attributes[2] = 30; // Type: unknown
+#endif
+    attributes[6] = 0x0f; // Doesn't use XInput
+    attributes[11] = 1; // Style: gamepad
+    attributes[15] = 0xff; // Everything from the diamond to the guide button, 16 buttons with the last one as misc1
+    attributes[16] = 0x03;
+    attributes[17] = 0x90;
+#if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 18)
+    if (SDL_GameControllerHasRumble(controller))
+#endif
+    {
+        attributes[16] |= 0x40;
+    }
+    attributes[19] = guid.data[15];
+    FeatureExpecting(managed, 0x04, attributes, sizeof(attributes));
+    IHS_HIDManagedDeviceClose(managed);
 }
 
 static void TestFeatureReports(void) {
@@ -240,6 +281,8 @@ int main(void) {
 
     TestRead();
     TestCommandsDuringInput();
+    TestSensors();
+    TestAttributes();
     TestFeatureReports();
     TestDetached(index);
 

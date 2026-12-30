@@ -30,11 +30,19 @@
 
 #include <SDL2/SDL.h>
 
+typedef enum IHS_HIDStateSDLFlags {
+    /** The host turned the motion sensors on */
+    IHS_HID_STATE_SDL_GYRO = 0x2,
+    IHS_HID_STATE_SDL_ACCEL = 0x4,
+} IHS_HIDStateSDLFlags;
+
 typedef struct __attribute__((__packed__)) IHS_HIDReportSDL {
     int16_t axes[6];
+    /** IHS_HIDStateSDLFlags */
     uint32_t flags;
-    uint16_t buttons;
-    uint8_t padding1[9];
+    /** A bit for each SDL_GameControllerButton. Paddles start at bit 16. */
+    uint32_t buttons;
+    uint8_t padding1[7];
     uint8_t reportUnknown;
     int16_t gyro[3];
     int16_t accel[3];
@@ -48,6 +56,8 @@ bool IHS_HIDReportSDLInit(IHS_HIDStateSDL *report);
 
 bool IHS_HIDReportSDLSetRequestedReportVersion(IHS_HIDStateSDL *report, uint8_t version);
 
+void IHS_HIDReportSDLSetSensorsEnabled(IHS_HIDStateSDL *report, bool enabled);
+
 bool IHS_HIDReportSDLSetButton(IHS_HIDStateSDL *report, SDL_GameControllerButton button, bool pressed);
 
 bool IHS_HIDReportSDLSetAxis(IHS_HIDStateSDL *report, SDL_GameControllerAxis axis, int16_t value);
@@ -56,4 +66,5 @@ bool IHS_HIDReportSDLSetAccel(IHS_HIDStateSDL *report, const float accel[3]);
 
 bool IHS_HIDReportSDLSetGyro(IHS_HIDStateSDL *report, const float gyro[3]);
 
+/** Release everything. What the host set stays: the version, and whether the sensors are on. */
 bool IHS_HIDReportSDLClear(IHS_HIDStateSDL *report);

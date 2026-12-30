@@ -134,6 +134,7 @@ static bool EnumerationGetInfo(IHS_Enumeration *enumeration, IHS_HIDDeviceInfo *
     info->product_version = SDL_JoystickGetDeviceProductVersion(index);
     info->path = gce->temp.path;
     info->product_string = gce->temp.product_string;
+    info->caps = IHS_HIDDeviceSDLIndexCaps(index);
     return true;
 }
 
