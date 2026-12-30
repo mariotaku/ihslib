@@ -38,28 +38,7 @@ if (NOT MBEDTLS_FOUND)
     find_package(OpenSSL)
 endif ()
 
-add_library(ihslib)
-add_subdirectory(src)
-
-target_include_directories(ihslib PUBLIC include PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
-
-add_subdirectory(src/protobuf)
-target_link_libraries(ihslib PRIVATE ihs-protobuf m)
-
-add_subdirectory(src/platforms)
-target_include_directories(ihs-platforms PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(ihslib PRIVATE ihs-platforms)
-
-if (MBEDTLS_FOUND)
-    target_sources(ihslib PRIVATE src/crypto/impl_mbedtls.c)
-    target_include_directories(ihslib PRIVATE SYSTEM ${MBEDTLS_INCLUDE_DIRS})
-    target_link_libraries(ihslib PUBLIC ${MBEDCRYPTO_LIBRARY})
-elseif (OPENSSL_FOUND)
-    target_sources(ihslib PRIVATE src/crypto/impl_openssl.c)
-endif ()
-
-add_subdirectory(src/hid)
-
+# Before any target: they only apply to targets added after them
 if (IHSLIB_SANITIZE_ADDRESS AND IHSLIB_SANITIZE_THREAD)
     message(FATAL_ERROR "IHSLIB_SANITIZE_ADDRESS and IHSLIB_SANITIZE_THREAD are mutually exclusive")
 endif ()
@@ -81,6 +60,28 @@ if (IHSLIB_SANITIZE_UNDEFINED)
     add_compile_options(-fsanitize=undefined -fno-omit-frame-pointer)
     add_link_options(-fsanitize=undefined)
 endif ()
+
+add_library(ihslib)
+add_subdirectory(src)
+
+target_include_directories(ihslib PUBLIC include PRIVATE src ${CMAKE_CURRENT_BINARY_DIR})
+
+add_subdirectory(src/protobuf)
+target_link_libraries(ihslib PRIVATE ihs-protobuf m)
+
+add_subdirectory(src/platforms)
+target_include_directories(ihs-platforms PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(ihslib PRIVATE ihs-platforms)
+
+if (MBEDTLS_FOUND)
+    target_sources(ihslib PRIVATE src/crypto/impl_mbedtls.c)
+    target_include_directories(ihslib PRIVATE SYSTEM ${MBEDTLS_INCLUDE_DIRS})
+    target_link_libraries(ihslib PUBLIC ${MBEDCRYPTO_LIBRARY})
+elseif (OPENSSL_FOUND)
+    target_sources(ihslib PRIVATE src/crypto/impl_openssl.c)
+endif ()
+
+add_subdirectory(src/hid)
 
 if (IHSLIB_SAMPLES)
     add_subdirectory(samples)

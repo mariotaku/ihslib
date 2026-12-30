@@ -78,9 +78,8 @@ void IHS_SessionChannelDataReceived(IHS_SessionChannel *channel, IHS_SessionPack
     assert(type == IHS_SessionPacketTypeUnreliable || type == IHS_SessionPacketTypeUnreliableFrag);
     IHS_MutexLock(dataCh->windowLock);
     if (!IHS_SessionPacketsWindowAdd(dataCh->window, packet)) {
-        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "%s channel items overflow! Available: %u",
-                       DataChannelName(channel->type), IHS_SessionPacketsWindowAvailable(dataCh->window));
-        IHS_SessionPacketsWindowDiscard(dataCh->window, 0);
+        IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Data", "%s channel lost packets, going on from packet %u",
+                       DataChannelName(channel->type), packet->header.packetId);
         IHS_SessionChannelDataLost(channel);
     }
     IHS_CondSignal(dataCh->windowCond);
@@ -179,6 +178,10 @@ static void ReceivedFrame(IHS_SessionChannelData *channel, IHS_SessionFrame *fra
         hasHeader = true;
         size_t offset = IHS_SessionChannelDataFrameHeaderParse(&header, &frame->body);
         IHS_BufferOffsetBy(&frame->body, (int) offset);
+        // Close the loop on the input mark the host echoed back, as FinishInputMark @ 0x1fb364
+        // does. A frame that reflects no input carries mark 0 and is ignored.
+        IHS_SessionInputMarkFinish(&channel->base.session->inputMarks, header.inputMark,
+                                   header.inputRecvTimestamp, IHS_SessionPacketTimestamp());
     }
     const IHS_SessionChannelDataClass *cls = (const IHS_SessionChannelDataClass *) channel->base.cls;
     cls->dataFrame((IHS_SessionChannel *) channel, hasHeader ? &header : NULL, &frame->body);

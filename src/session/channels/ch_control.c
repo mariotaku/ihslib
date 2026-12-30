@@ -38,6 +38,14 @@
 
 #include "ihs_buffer_ext.h"
 
+/* The largest message, in bytes */
+#define CONTROL_MESSAGE_MAX (1024 * 1024)
+/*
+ * Packets to hold. A message is only read once all of its packets are here, and the largest one takes about 750. What
+ * arrives behind a missing packet waits here too.
+ */
+#define CONTROL_WINDOW_CAPACITY 1024
+
 static bool IsMessageEncrypted(EStreamControlMessage type);
 
 static size_t EncryptedMessageCapacity(size_t plainSize);
@@ -47,6 +55,10 @@ static void OnControlInit(IHS_SessionChannel *channel, const void *data);
 static void OnControlDeinit(IHS_SessionChannel *channel);
 
 static void OnControlReceived(IHS_SessionChannel *channel, IHS_SessionPacket *packet);
+
+static void TrackHostTimestamp(IHS_SessionChannelControl *control, uint32_t sendTimestamp);
+
+static void Acknowledge(IHS_SessionChannel *channel, uint16_t receivedId);
 
 /* Defined non-statically (declared in ch_control.h) so tests can drive the
  * dispatcher directly without constructing a full IHS_SessionPacket. */
@@ -165,7 +177,9 @@ static void OnControlInit(IHS_SessionChannel *channel, const void *data) {
     IHS_UNUSED(data);
     IHS_SessionChannelControl *control = (IHS_SessionChannelControl *) channel;
     control->sendLock = IHS_MutexCreate();
-    control->framePacketWindow = IHS_SessionPacketsWindowCreate(128);
+    control->framePacketWindow = IHS_SessionPacketsWindowCreate(CONTROL_WINDOW_CAPACITY);
+    // Otherwise a lost first packet would go unnoticed
+    IHS_SessionPacketsWindowExpect(control->framePacketWindow, 0);
 }
 
 static void OnControlDeinit(IHS_SessionChannel *channel) {
@@ -180,11 +194,13 @@ static void OnControlReceived(IHS_SessionChannel *channel, IHS_SessionPacket *pa
     switch (packet->header.type) {
         case IHS_SessionPacketTypeReliable:
         case IHS_SessionPacketTypeReliableFrag:
+            TrackHostTimestamp(control, packet->header.sendTimestamp);
+            // It isn't acknowledged then, so the host sends it again
             if (!IHS_SessionPacketsWindowAdd(window, packet)) {
-                IHS_SessionLog(channel->session, IHS_LogLevelError, "Control", "Frames window overflow");
-                IHS_SessionDisconnect(channel->session);
+                IHS_SessionLog(channel->session, IHS_LogLevelDebug, "Control", "No room for packet %u yet",
+                               packet->header.packetId);
             }
-            IHS_SessionChannelPacketAck(channel, packet->header.packetId, true);
+            Acknowledge(channel, packet->header.packetId);
             break;
         case IHS_SessionPacketTypeACK:
         case IHS_SessionPacketTypeNACK:
@@ -198,14 +214,14 @@ static void OnControlReceived(IHS_SessionChannel *channel, IHS_SessionPacket *pa
             break;
     }
     IHS_SessionFrame frame;
-    IHS_BufferInit(&frame.body, 1024, 1024 * 1024);
+    IHS_BufferInit(&frame.body, 1024, CONTROL_MESSAGE_MAX);
 
     for (; IHS_SessionPacketsWindowPoll(window, &frame); IHS_SessionPacketsWindowReleaseFrame(&frame)) {
         EStreamControlMessage type = *IHS_BufferPointer(&frame.body);
         IHS_BufferOffsetBy(&frame.body, 1);
         if (IsMessageEncrypted(type)) {
             IHS_Buffer plain;
-            IHS_BufferInit(&plain, 1024, 1024 * 1024);
+            IHS_BufferInit(&plain, 1024, CONTROL_MESSAGE_MAX);
             uint64_t expectSequence = control->recvEncryptSequence++, actualSequence;
             switch (IHS_SessionFrameDecrypt(channel->session, &frame.body, &plain, expectSequence, &actualSequence)) {
                 case IHS_SessionPacketResultOK: {
@@ -239,6 +255,37 @@ static void OnControlReceived(IHS_SessionChannel *channel, IHS_SessionPacket *pa
     }
 
     IHS_BufferClear(&frame.body, true);
+}
+
+static void TrackHostTimestamp(IHS_SessionChannelControl *control, uint32_t sendTimestamp) {
+    if (control->hasHostTimestamp && (int32_t) (sendTimestamp - control->hostTimestamp) <= 0) {
+        return;
+    }
+    control->hasHostTimestamp = true;
+    control->hostTimestamp = sendTimestamp;
+    control->hostTimestampReceived = IHS_SessionPacketTimestamp();
+}
+
+/**
+ * Steam takes an ACK to cover every packet up to its id, and never sends those again. So it names the last packet with
+ * no gap before it, when that moves on, or again when an old packet comes again because our ACK got lost.
+ */
+static void Acknowledge(IHS_SessionChannel *channel, uint16_t receivedId) {
+    IHS_SessionChannelControl *control = (IHS_SessionChannelControl *) channel;
+    uint16_t last = IHS_SessionPacketsWindowLastInOrder(control->framePacketWindow);
+    if (!control->acknowledged) {
+        // The window expects packet 0, so this is what it says before that one came
+        if (last == UINT16_MAX) {
+            return;
+        }
+    } else if (last == control->acknowledgedId && (int16_t) (receivedId - last) > 0) {
+        return;
+    }
+    control->acknowledged = true;
+    control->acknowledgedId = last;
+    // The host's own clock, moved on by the time we held it, so that it can tell the round trip time
+    uint32_t held = IHS_SessionPacketTimestamp() - control->hostTimestampReceived;
+    IHS_SessionChannelPacketAck(channel, last, control->hostTimestamp + held);
 }
 
 void IHS_SessionChannelControlOnMessageReceived(IHS_SessionChannel *channel, EStreamControlMessage type,
@@ -390,8 +437,32 @@ void IHS_SessionChannelControlOnMessageReceived(IHS_SessionChannel *channel, ESt
             cset_title_msg__free_unpacked(message, NULL);
             break;
         }
+        case k_EStreamControlSetActivity: {
+            CSetActivityMsg *message = IHS_UNPACK_BUFFER(cset_activity_msg__unpack, payload);
+            if (message == NULL) {
+                IHS_SessionLog(channel->session, IHS_LogLevelWarn, "Control", "Malformed CSetActivityMsg");
+                break;
+            }
+            IHS_SessionActivityInfo info = {
+                    // The field is optional; the wire default when absent is Idle.
+                    .activity = (IHS_SessionActivity) (message->has_activity ? message->activity
+                                                                            : k_EStreamActivityIdle),
+                    .appId = message->has_appid ? message->appid : 0,
+                    .gameId = message->has_gameid ? message->gameid : 0,
+            };
+            if (message->game_name != NULL) {
+                // Truncate rather than reject: a name too long to store is no reason to lose the
+                // app id, which is the field callers actually act on.
+                strncpy(info.gameName, message->game_name, sizeof(info.gameName) - 1);
+            }
+            IHS_SessionLog(channel->session, IHS_LogLevelInfo, "Control",
+                           "Set activity: %u, appid=%u, game=%s", info.activity, info.appId,
+                           info.gameName);
+            cset_activity_msg__free_unpacked(message, NULL);
+            IHS_SessionSetActivity(channel->session, &info);
+            break;
+        }
         case k_EStreamControlSetIcon:
-        case k_EStreamControlSetActivity:
             break;
         case k_EStreamControlRemoteHID: {
             CRemoteHIDMsg *message = IHS_UNPACK_BUFFER(cremote_hidmsg__unpack, payload);
@@ -485,7 +556,11 @@ static void OnSetClientConfig(IHS_SessionChannel *channel, const CSetStreamingCl
 }
 
 bool IHS_SessionInputEnabled(IHS_Session *session) {
-    return session->state.streamingInput;
+    // Every reference sender gates on both IsStreaming @ 0x1f4aa4 (session state == 6) and
+    // BStreamingInput @ 0x1f4a74. Checking only the second would let input onto the wire before the
+    // session is live, because streamingInput defaults to true until the host's config arrives.
+    return session->state.connectionState == IHS_SessionConnectionStateConnected &&
+           session->state.streamingInput;
 }
 
 static void OnSetSpectatorMode(IHS_SessionChannel *channel, const CSetSpectatorModeMsg *message) {

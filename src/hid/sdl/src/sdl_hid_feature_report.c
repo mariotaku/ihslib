@@ -25,6 +25,8 @@
 #include "sdl_hid_common.h"
 #include "sdl_hid_utils.h"
 
+#include <string.h>
+
 typedef enum GetFeatureReportCommand {
     GetFeatureReportGetPowerLevel = 0x02,
     GetFeatureReportGetCaps = 0x04,
@@ -85,28 +87,24 @@ int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *repor
                                      IHS_Buffer *dest, size_t length) {
     if (reportNumberLen < 1) return -1;
     IHS_HIDDeviceSDL *sdl = (IHS_HIDDeviceSDL *) device;
+    // The report number and 20 bytes, whatever the report has to say: GetFeatureReport @ 0x153620
+    uint8_t report[1 + 20] = {reportNumber[0]};
     switch (reportNumber[0]) {
         case GetFeatureReportGetSerial: {
-            IHS_BufferWriteMem(dest, 0, reportNumber, 1);
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 14)
             const char *serial = SDL_GameControllerGetSerial(sdl->controller);
-            if (serial == NULL) serial = "";
-            IHS_BufferWriteMem(dest, 1, (const uint8_t *) serial, strlen(serial) + 1);
-#else
-            // Write an empty string
-            IHS_BufferFillMem(dest, 1, 0, 1);
+            if (serial != NULL) {
+                SDL_strlcpy((char *) &report[1], serial, 20);
+            }
 #endif
             break;
         }
         case GetFeatureReportGetPowerLevel: {
-            IHS_BufferWriteMem(dest, 0, reportNumber, 1);
 #if IHS_HID_SDL_TARGET_ATLEAST(2, 0, 4)
             SDL_Joystick *joystick = SDL_GameControllerGetJoystick(sdl->controller);
-            uint8_t level = SDL_JoystickCurrentPowerLevel(joystick);
-            IHS_BufferWriteMem(dest, 1, &level, 1);
+            report[1] = (uint8_t) SDL_JoystickCurrentPowerLevel(joystick);
 #else
-            // Write an empty string
-            IHS_BufferFillMem(dest, 1, SDL_JOYSTICK_POWER_UNKNOWN, 1);
+            report[1] = (uint8_t) SDL_JOYSTICK_POWER_UNKNOWN;
 #endif
             break;
         }
@@ -177,24 +175,23 @@ int IHS_HIDDeviceSDLGetFeatureReport(IHS_HIDDevice *device, const uint8_t *repor
                 controllerType = InferControllerType(&guid);
 #endif
             }
-            DeviceFeatureReport report = {
+            DeviceFeatureReport caps = {
                     .valid = true,
                     .xinput = xinput,
                     .playerIndex = playerIndex,
                     .controllerType = controllerType,
                     .hid = IsHIDAPIDevice(&guid),
             };
-            IHS_BufferWriteMem(dest, 0, reportNumber, 1);
-            IHS_BufferWriteMem(dest, 1, (const unsigned char *) &report, 20);
+            memcpy(&report[1], &caps, 20);
             break;
         }
         default: {
-            // Write an empty array
-            IHS_BufferFillMem(dest, 1, 0, 1);
-            return 0;
+            // A single 0 says that the report isn't known. With the number in front it would look like a
+            // real answer: Steam also asks for 0x0c, the firmware version, and 0x10, the connection type.
+            return (int) IHS_BufferFillMem(dest, 0, 0, length < 1 ? length : 1);
         }
     }
-    return 0;
+    return (int) IHS_BufferWriteMem(dest, 0, report, length < sizeof(report) ? length : sizeof(report));
 }
 
 bool IsXinputDevice(const SDL_JoystickGUID *guid) {

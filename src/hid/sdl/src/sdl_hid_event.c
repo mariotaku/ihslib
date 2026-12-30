@@ -38,6 +38,11 @@ static bool HandleCAxisEvent(IHS_HIDManager *manager, const SDL_ControllerAxisEv
 
 static bool HandleSensorEvent(IHS_HIDManager *manager, const SDL_ControllerSensorEvent *event);
 
+/**
+ * Pass `states.current` on to the host. Call with the device locked.
+ */
+static void StateChanged(IHS_HIDDeviceSDL *device);
+
 bool IHS_HIDHandleSDLEvent(IHS_Session *session, const SDL_Event *event) {
     switch (event->type) {
         case SDL_CONTROLLERDEVICEADDED: {
@@ -81,9 +86,7 @@ bool IHS_HIDResetSDLGameControllers(IHS_Session *session) {
         IHS_HIDDeviceLock(managed->device);
         if (IHS_HIDReportSDLClear(&device->states.current)) {
             changed = true;
-            IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                        (const uint8_t *) &device->states.current, 48);
-            device->states.previous = device->states.current;
+            StateChanged(device);
         }
         IHS_HIDDeviceUnlock(managed->device);
     }
@@ -117,9 +120,7 @@ static bool HandleCButtonEvent(IHS_HIDManager *manager, const SDL_ControllerButt
     bool changed = IHS_HIDReportSDLSetButton(&device->states.current, event->button,
                                              event->state == SDL_PRESSED);
     if (changed) {
-        IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                    (const uint8_t *) &device->states.current, 48);
-        device->states.previous = device->states.current;
+        StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
     return changed;
@@ -135,9 +136,7 @@ static bool HandleCAxisEvent(IHS_HIDManager *manager, const SDL_ControllerAxisEv
     IHS_HIDDeviceLock(managed->device);
     bool changed = IHS_HIDReportSDLSetAxis(&device->states.current, event->axis, event->value);
     if (changed) {
-        IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                    (const uint8_t *) &device->states.current, 48);
-        device->states.previous = device->states.current;
+        StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
     return changed;
@@ -158,10 +157,15 @@ static bool HandleSensorEvent(IHS_HIDManager *manager, const SDL_ControllerSenso
         changed = IHS_HIDReportSDLSetGyro(&device->states.current, event->data);
     }
     if (changed) {
-        IHS_HIDDeviceReportAddDelta(managed->device, (const uint8_t *) &device->states.previous,
-                                    (const uint8_t *) &device->states.current, 48);
-        device->states.previous = device->states.current;
+        StateChanged(device);
     }
     IHS_HIDDeviceUnlock(managed->device);
     return changed;
+}
+
+static void StateChanged(IHS_HIDDeviceSDL *device) {
+    IHS_HIDDeviceReportAddDelta(&device->base, (const uint8_t *) &device->states.previous,
+                                (const uint8_t *) &device->states.current, 48);
+    device->states.previous = device->states.current;
+    device->unread = !device->reporting;
 }

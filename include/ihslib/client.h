@@ -163,6 +163,19 @@ bool IHS_ClientStartDiscovery(IHS_Client *client, uint32_t interval);
 
 bool IHS_ClientStopDiscovery(IHS_Client *client);
 
+/**
+ * Send a single discovery probe directly to one host address, on Steam's discovery port.
+ *
+ * Independent of IHS_ClientStartDiscovery - use it when the periodic broadcast never reaches the
+ * host, such as on an access point with client isolation, or with the host on a different VLAN.
+ * Replies arrive through the discovery callbacks like any broadcast reply.
+ *
+ * @param client Client instance
+ * @param ip Address of the host to probe
+ * @return true if the probe was sent
+ */
+bool IHS_ClientDiscoverAt(IHS_Client *client, const IHS_IPAddress *ip);
+
 /* ----------------------------------------------------
  * - Authorization functions
  * ---------------------------------------------------- */
@@ -172,9 +185,20 @@ bool IHS_ClientStopDiscovery(IHS_Client *client);
  * @param client Client instance
  * @param host Host information
  * @param pin PIN code
+ * @return false if another request is in progress, or if the host's universe is not one of IHS_SteamUniverse. Then
+ * there is no public key to encrypt the request with, and nothing is sent.
  */
 bool IHS_ClientAuthorizationRequest(IHS_Client *client, const IHS_HostInfo *host, const char *pin);
 
+/**
+ * Cancel a request started by IHS_ClientAuthorizationRequest.
+ *
+ * Tells the host to stop asking for the PIN code. A new request can be started right away.
+ *
+ * @param client Client instance
+ * @return true if the request was cancelled. Neither the success nor the failed callback will be called for it.
+ * false if there was nothing to cancel: one of them has been called, or is being called on the client's thread.
+ */
 bool IHS_ClientAuthorizationCancel(IHS_Client *client);
 
 
@@ -183,3 +207,14 @@ bool IHS_ClientAuthorizationCancel(IHS_Client *client);
  * ---------------------------------------------------- */
 
 bool IHS_ClientStreamingRequest(IHS_Client *client, const IHS_HostInfo *host, const IHS_StreamingRequest *request);
+
+/**
+ * Cancel a streaming request started by IHS_ClientStreamingRequest.
+ *
+ * Tells the host to drop the request. A new one can be started right away.
+ *
+ * @param client Client instance
+ * @return true if the request was cancelled. Neither the success nor the failed callback will be called for it.
+ * false if there was nothing to cancel: one of them has been called, or is being called on the client's thread.
+ */
+bool IHS_ClientStreamingCancel(IHS_Client *client);
