@@ -282,8 +282,37 @@ bool IHS_SessionSendKeyUp(IHS_Session *session, uint32_t timestamp, uint32_t sca
  */
 bool IHS_SessionSendText(IHS_Session *session, uint32_t timestamp, const char *utf8);
 
+/**
+ * Whether the host takes touches. Many hosts don't, Steam on Linux among them: send mouse input to those instead.
+ *
+ * Known from IHS_StreamSessionCallbacks.connected on, false before that, and doesn't change during a session. Safe to
+ * call from any thread.
+ */
+bool IHS_SessionIsTouchSupported(IHS_Session *session);
+
+/**
+ * Put a finger down.
+ *
+ * Down, motion, up and cancel are sent right away, each in a message of its own.
+ *
+ * @param timestamp When the input occurred, in IHS_InputTimestampNow() units.
+ * @param fingerId Tells the fingers apart while they are down, such as SDL_TouchFingerEvent.fingerId
+ * @param x Position in the picture, from 0 at the left to 1 at the right. A finger outside the picture is not clamped,
+ *          so leave out the ones that go down there if they shouldn't reach the host.
+ * @param y Position in the picture, from 0 at the top to 1 at the bottom
+ * @return false if it's not sent, because the host doesn't take touches or has disabled input
+ */
 bool IHS_SessionSendTouchDown(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y);
 
+/** Lift a finger. @see IHS_SessionSendTouchDown for the parameters */
 bool IHS_SessionSendTouchUp(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y);
 
+/**
+ * Take a finger away without completing what it was doing, for example when the system takes over a gesture. The host
+ * gets it as a lifted finger that is marked as canceled.
+ * @see IHS_SessionSendTouchDown for the parameters
+ */
+bool IHS_SessionSendTouchCancel(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y);
+
+/** Move a finger that is down. @see IHS_SessionSendTouchDown for the parameters */
 bool IHS_SessionSendTouchMotion(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y);

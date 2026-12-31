@@ -144,6 +144,10 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
     config.available_video_modes_obsolete = availableVideoModes;
 
     PROTOBUF_C_SET_VALUE(config, enable_remote_hid, 0);
+    // As CStreamClient::OnNegotiationInit @ 0x1fcd38: accepted whenever the host offers it, and otherwise left out
+    if (message->supports_touch_input) {
+        PROTOBUF_C_SET_VALUE(config, enable_touch_input, true);
+    }
 
     CStreamingClientConfig clientConfig = CSTREAMING_CLIENT_CONFIG__INIT;
 
@@ -207,6 +211,8 @@ static void OnNegotiationInit(IHS_SessionChannel *channel, const CNegotiationIni
 
 static void OnNegotiationSetConfig(IHS_SessionChannel *channel, const CNegotiationSetConfigMsg *message,
                                    uint16_t packetId) {
+    // The host's config replaces the one we sent, as in CStreamClient::OnNegotiationSetConfig @ 0x1fd150
+    channel->session->state.touchInput = message->config->enable_touch_input;
     CNegotiationCompleteMsg response = CNEGOTIATION_COMPLETE_MSG__INIT;
     IHS_SessionChannelControlSend(channel, k_EStreamControlNegotiationComplete,
                                   (const ProtobufCMessage *) &response, IHS_PACKET_ID_NEXT);
