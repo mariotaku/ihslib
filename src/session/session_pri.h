@@ -78,6 +78,8 @@ typedef struct IHS_SessionState {
      * clientConfig.enable_*_streaming. Input is atomic for the same reason as the connection state.
      */
     atomic_bool streamingInput;
+    /** Whether the host takes touches, from the config it sent at the end of the negotiation. Atomic, too. */
+    atomic_bool touchInput;
     bool streamingAudio;
     bool streamingVideo;
 } IHS_SessionState;

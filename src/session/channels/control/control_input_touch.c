@@ -27,8 +27,16 @@
 #include "session/session_pri.h"
 #include "protobuf/pb_utils.h"
 
+static bool TouchEnabled(IHS_Session *session);
+
+static bool SendTouchUp(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y, bool canceled);
+
+bool IHS_SessionIsTouchSupported(IHS_Session *session) {
+    return session->state.touchInput;
+}
+
 bool IHS_SessionSendTouchDown(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y) {
-    if (!IHS_SessionInputEnabled(session)) return false;
+    if (!TouchEnabled(session)) return false;
     CInputTouchFingerDownMsg message = CINPUT_TOUCH_FINGER_DOWN_MSG__INIT;
     PROTOBUF_C_SET_VALUE(message, input_mark,
                          IHS_SessionInputMarkNext(&session->inputMarks, timestamp));
@@ -40,19 +48,15 @@ bool IHS_SessionSendTouchDown(IHS_Session *session, uint32_t timestamp, uint64_t
 }
 
 bool IHS_SessionSendTouchUp(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y) {
-    if (!IHS_SessionInputEnabled(session)) return false;
-    CInputTouchFingerUpMsg message = CINPUT_TOUCH_FINGER_UP_MSG__INIT;
-    PROTOBUF_C_SET_VALUE(message, input_mark,
-                         IHS_SessionInputMarkNext(&session->inputMarks, timestamp));
-    PROTOBUF_C_SET_VALUE(message, fingerid, fingerId);
-    PROTOBUF_C_SET_VALUE(message, x_normalized, x);
-    PROTOBUF_C_SET_VALUE(message, y_normalized, y);
-    return IHS_SessionSendControlMessage(session, k_EStreamControlInputTouchFingerUp,
-                                         (const ProtobufCMessage *) &message);
+    return SendTouchUp(session, timestamp, fingerId, x, y, false);
+}
+
+bool IHS_SessionSendTouchCancel(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y) {
+    return SendTouchUp(session, timestamp, fingerId, x, y, true);
 }
 
 bool IHS_SessionSendTouchMotion(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y) {
-    if (!IHS_SessionInputEnabled(session)) return false;
+    if (!TouchEnabled(session)) return false;
     CInputTouchFingerMotionMsg message = CINPUT_TOUCH_FINGER_MOTION_MSG__INIT;
     PROTOBUF_C_SET_VALUE(message, input_mark,
                          IHS_SessionInputMarkNext(&session->inputMarks, timestamp));
@@ -60,5 +64,27 @@ bool IHS_SessionSendTouchMotion(IHS_Session *session, uint32_t timestamp, uint64
     PROTOBUF_C_SET_VALUE(message, x_normalized, x);
     PROTOBUF_C_SET_VALUE(message, y_normalized, y);
     return IHS_SessionSendControlMessage(session, k_EStreamControlInputTouchFingerMotion,
+                                         (const ProtobufCMessage *) &message);
+}
+
+/**
+ * SendTouchFingerDown @ 0x1f8b9c and the others only check that input is enabled, and leave it to their caller not to
+ * send touches to a host that doesn't take them. Here an application learns it from the return value, too.
+ */
+static bool TouchEnabled(IHS_Session *session) {
+    return IHS_SessionInputEnabled(session) && session->state.touchInput;
+}
+
+static bool SendTouchUp(IHS_Session *session, uint32_t timestamp, uint64_t fingerId, float x, float y, bool canceled) {
+    if (!TouchEnabled(session)) return false;
+    CInputTouchFingerUpMsg message = CINPUT_TOUCH_FINGER_UP_MSG__INIT;
+    PROTOBUF_C_SET_VALUE(message, input_mark,
+                         IHS_SessionInputMarkNext(&session->inputMarks, timestamp));
+    PROTOBUF_C_SET_VALUE(message, fingerid, fingerId);
+    PROTOBUF_C_SET_VALUE(message, x_normalized, x);
+    PROTOBUF_C_SET_VALUE(message, y_normalized, y);
+    // Always present, as in the newer client. The older one doesn't know the field.
+    PROTOBUF_C_SET_VALUE(message, canceled, canceled);
+    return IHS_SessionSendControlMessage(session, k_EStreamControlInputTouchFingerUp,
                                          (const ProtobufCMessage *) &message);
 }
